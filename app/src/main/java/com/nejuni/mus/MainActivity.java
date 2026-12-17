@@ -85,8 +85,11 @@ public class MainActivity extends Activity {
     static final int BG = 0xFF121212, FG = 0xFFEEEEEE, DIM = 0xFF9E9E9E, ACC = 0xFF4FC3F7, CARD = 0xFF1E1E1E;
     static final String[] TABS = {"ALBUMS", "ARTISTS", "SONGS", "PLAYLISTS", "FOLDERS"};
     static final int[] TAB_ORDER = {2, 0, 1, 3, 4};
-    // swipe sequence on the main screen: Player -> Folders -> Albums -> Artists -> Songs -> Playlists
-    static final int[] SWIPE_ORDER = {4, 0, 1, 2, 3};
+    // one linear swipe sequence that matches the bottom dock exactly:
+    // Songs | Queue | Player | Albums | Artists | Playlists | Folders
+    // value = library tab index, or POS_QUEUE / POS_PLAYER for the two player-screen pages
+    static final int POS_QUEUE = -2, POS_PLAYER = -1;
+    static final int[] DOCK_ORDER = {2, POS_QUEUE, POS_PLAYER, 0, 1, 3, 4};
     static final String[] UNIT = {"albums", "artists", "songs", "playlists", "folders"};
 
     static final String[][] SORT_NAMES = {
@@ -158,25 +161,24 @@ public class MainActivity extends Activity {
     long pendingExportPid = -1;
     List<Player.Track> pendingExportTracks;
 
-    // mini + Now Playing / Queue / Lyrics + Settings UI
+    // Now Playing / Queue / Lyrics + Settings UI
     boolean started, queueOpen, settingsOpen, progTicking, showTotalDuration;
     boolean lyricsBlurEnabled = true;
     int playerPage = PAGE_NOW;
     int dragPos = -1;
-    String miniKey, heroArtKey, lyricsLoadedUri;
+    String heroArtKey, lyricsLoadedUri;
     Lyrics.Result curLyrics = Lyrics.Result.EMPTY;
     Player.Track undoTrack;
     int undoPos = -1;
-    LinearLayout mini, queueView, settingsView, plActionRow, selectBarHost, nowPane, qPane, lyricsPane, qUndoBar;
+    LinearLayout queueView, settingsView, plActionRow, selectBarHost, nowPane, qPane, lyricsPane, qUndoBar;
     LinearLayout settingsContent;
     FrameLayout playerBody;
-    ImageView miniArt, pArt, pStripArt;
-    TextView miniTitle, miniSub, playTv, qCount, qTimeLeft, qTimeRight, qTrackPos;
+    ImageView pArt, pStripArt;
+    TextView playTv, qCount, qTimeLeft, qTimeRight, qTrackPos;
     TextView pPageTitle, pTitle, pArtist, pAlbum, pStripTitle, pStripSub, sleepBadgeTv, qUndoText;
-    ProgressLine miniProg;
     SeekCapsule pSeek, pVolume;
     View playerBottom;
-    IconView miniFavBtn, miniToggleBtn, pPlayPauseBtn, pShuffleBtn, pRepeatBtn, pSleepBtn,
+    IconView pPlayPauseBtn, pShuffleBtn, pRepeatBtn, pSleepBtn,
             pFavBtn, pStripFavBtn, pQueueBtn, pLyricsBtn, pMoreBtn, pAddPlBtn, pEqBtn;
     DragList qList, list;
     LyricsView lyricsView;
@@ -201,7 +203,7 @@ public class MainActivity extends Activity {
     TextView statsTv, countTv, sortTv, chip, empty, clearBtn;
     final IconView[] tabs = new IconView[5];
     final IconView[] ptabs = new IconView[5];
-    IconView plTab, pPlTab;
+    IconView plTab, pPlTab, qTab, pQTab;
     View playerFiller;
     IconView searchFab;
     View searchBar;
@@ -225,7 +227,6 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
-        initMainSwipe();
         ArtCache.init(this);
         LastFmScrobbler.init(this);
         db = Db.get(this);
@@ -369,39 +370,9 @@ public class MainActivity extends Activity {
         reload();
     }
 
-    void swipeMain(boolean forward) {
-        int pos = 0;
-        for (int i = 0; i < SWIPE_ORDER.length; i++) if (SWIPE_ORDER[i] == mode) pos = i;
-        int np = pos + (forward ? 1 : -1);
-        if (np < 0) {
-            if (Player.cur() != null) openQueue(PAGE_NOW);
-            return;
-        }
-        if (np >= SWIPE_ORDER.length) return;
-        selectTab(SWIPE_ORDER[np]);
-    }
-
-        GestureDetector mainSwipe;
-
-    void initMainSwipe() {
-        mainSwipe = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
-        @Override
-        public boolean onFling(MotionEvent e1, MotionEvent e2, float vx, float vy) {
-            if (e1 == null || e2 == null || queueOpen || settingsOpen || selecting) return false;
-            float dx = e2.getX() - e1.getX();
-            float dy = e2.getY() - e1.getY();
-            if (Math.abs(dx) > Math.abs(dy) * 1.8f && Math.abs(dx) > dp(90) && Math.abs(vx) > dp(300)) {
-                swipeMain(dx > 0);
-            }
-            return false;
-        }
-    });
-    }
-
-    // Now Playing page: swipe left -> Queue page, swipe right -> Folders. Works anywhere on the screen
-    // except on the seek bar / volume bar (so scrubbing never triggers a page change).
-    GestureDetector playerSwipe;
-    boolean playerSwipeBlocked;
+    // Swipe order = dock order: Songs <-> Queue <-> Player <-> Albums <-> Artists <-> Playlists <-> Folders.
+    // Works anywhere on the screen except on the seek bar / volume bar (so scrubbing never triggers a page change).
+    // If nothing is playing the Queue and Player pages are skipped.
 
     boolean touchInView(View v, float rx, float ry) {
         if (v == null || v.getVisibility() != View.VISIBLE) return false;
@@ -418,35 +389,8 @@ public class MainActivity extends Activity {
         return rx - loc[0] > qList.getWidth() - dp(100);
     }
 
-    void initPlayerSwipe() {
-        playerSwipe = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
-            @Override
-            public boolean onFling(MotionEvent e1, MotionEvent e2, float vx, float vy) {
-                if (playerSwipeBlocked || e1 == null || e2 == null) return false;
-                if (!queueOpen || settingsOpen) return false;
-                float dx = e2.getX() - e1.getX();
-                float dy = e2.getY() - e1.getY();
-                if (!(Math.abs(dx) > Math.abs(dy) * 1.2f && Math.abs(dx) > dp(50) && Math.abs(vx) > dp(200))) return false;
-                if (playerPage == PAGE_NOW) {
-                    if (dx < 0) {
-                        setPlayerPage(PAGE_QUEUE);
-                    } else {
-                        closeQueue();
-                        selectTab(4); // FOLDERS
-                    }
-                    return true;
-                }
-                if (playerPage == PAGE_QUEUE && dx > 0) {
-                    setPlayerPage(PAGE_NOW);
-                    return true;
-                }
-                return false;
-            }
-        });
-    }
-
     // ------------------------------------------------------------------ finger-following page slide
-    // Swiping between library tabs, Library <-> Now Playing, and Now Playing <-> Queue moves the pages
+    // Swiping between library tabs, Library <-> Queue/Player, and Queue <-> Player moves the pages
     // together with the finger, then settles (or springs back) on release.
     static final int SL_TAB = 1, SL_TO_PLAYER = 2, SL_TO_LIB = 3, SL_PLAYER_PAGE = 4;
     LinearLayout slideRoot;
@@ -565,6 +509,25 @@ public class MainActivity extends Activity {
         if (ov != null && ov.getParent() instanceof ViewGroup) ((ViewGroup) ov.getParent()).removeView(ov);
     }
 
+    // position of the current screen in DOCK_ORDER
+    int curDockPos() {
+        int want = queueOpen ? (playerPage == PAGE_QUEUE ? POS_QUEUE : POS_PLAYER) : mode;
+        for (int i = 0; i < DOCK_ORDER.length; i++) if (DOCK_ORDER[i] == want) return i;
+        return 0;
+    }
+
+    // neighbour of a dock position (step = -1 / +1); -1 if none. Queue/Player are skipped when nothing plays.
+    int stepDockPos(int pos, int step) {
+        int np = pos + step;
+        while (np >= 0 && np < DOCK_ORDER.length && Player.cur() == null && DOCK_ORDER[np] < 0) np += step;
+        return np < 0 || np >= DOCK_ORDER.length ? -1 : np;
+    }
+
+    // switch library tab for a swipe without the "tap active tab -> scroll to top / clear filters" side effect
+    void gotoLibTab(int idx) {
+        if (mode != idx) selectTab(idx);
+    }
+
     // Decide what the swipe does and prepare both pages. Returns false if there is nothing to slide to.
     boolean slStart(int dir) {
         slW = slideRoot.getWidth();
@@ -573,43 +536,33 @@ public class MainActivity extends Activity {
             slRemoveOverlay(slStaleOv);
             slStaleOv = null;
         }
+        // finger moving right (dir > 0) -> the screen to the LEFT in the dock, and vice versa
+        int np = stepDockPos(curDockPos(), dir > 0 ? -1 : 1);
+        if (np < 0) return false;
+        int target = DOCK_ORDER[np];
+        boolean toPlayerUi = target < 0;
         slDir = dir;
         slX = 0;
         slLive.clear();
-        if (queueOpen) {
-            if (playerPage == PAGE_NOW && dir < 0) {
-                slKind = SL_PLAYER_PAGE;
-                slPrevPage = PAGE_NOW;
-                slOverlay = slMakeOverlay(queueView, slideFrame);
-                setPlayerPage(PAGE_QUEUE);
-            } else if (playerPage == PAGE_QUEUE && dir > 0) {
-                slKind = SL_PLAYER_PAGE;
-                slPrevPage = PAGE_QUEUE;
-                slOverlay = slMakeOverlay(queueView, slideFrame);
-                setPlayerPage(PAGE_NOW);
-            } else if (playerPage == PAGE_NOW && dir > 0) {
-                slKind = SL_TO_LIB;
-                slNav = snapshot();
-                slNavStack = new ArrayList<>(navStack);
-                selectTab(4);
-            } else {
-                return false;
-            }
-            slApply(0);
-            return true;
-        }
-        int pos = 0;
-        for (int i = 0; i < SWIPE_ORDER.length; i++) if (SWIPE_ORDER[i] == mode) pos = i;
-        int np = pos + (dir > 0 ? -1 : 1);
-        if (np < 0) {
-            if (Player.cur() == null) return false;
+        if (queueOpen && toPlayerUi) {
+            // Queue <-> Player
+            slKind = SL_PLAYER_PAGE;
+            slPrevPage = playerPage;
+            slOverlay = slMakeOverlay(queueView, slideFrame);
+            setPlayerPage(target == POS_QUEUE ? PAGE_QUEUE : PAGE_NOW);
+        } else if (queueOpen) {
+            // Queue/Player -> library
+            slKind = SL_TO_LIB;
+            slNav = snapshot();
+            slNavStack = new ArrayList<>(navStack);
+            gotoLibTab(target);
+        } else if (toPlayerUi) {
+            // library -> Queue/Player
             slKind = SL_TO_PLAYER;
-            openQueue(PAGE_NOW);
-        } else if (np >= SWIPE_ORDER.length) {
-            return false;
+            openQueue(target == POS_QUEUE ? PAGE_QUEUE : PAGE_NOW);
         } else {
             slKind = SL_TAB;
-            slTarget = SWIPE_ORDER[np];
+            slTarget = target;
             slNav = snapshot();
             slNavStack = new ArrayList<>(navStack);
             for (int i = 0; i < slideBody.getChildCount(); i++) slLive.add(slideBody.getChildAt(i));
@@ -2050,7 +2003,6 @@ public class MainActivity extends Activity {
         int col = fav ? FAV_COLOR : IconView.ICON;
         if (pFavBtn != null) pFavBtn.setType(icon).setColor(col);
         if (pStripFavBtn != null) pStripFavBtn.setType(icon).setColor(col);
-        if (miniFavBtn != null) miniFavBtn.setType(icon).setColor(col);
     }
 
     void syncActionStates(Player.Track t) {
@@ -2101,17 +2053,10 @@ public class MainActivity extends Activity {
                             lyricsView.updatePlayback(Player.position(), !Player.paused);
                         }
                         syncActionStates(Player.cur());
-                        updateLyricPreviewText(Player.position(), Player.cur());
                     }
                 });
             }
         });
-    }
-
-    void updateLyricPreviewText(long posMs, Player.Track t) {
-        if (t == null) return;
-        miniSub.setText(t.artist);
-        miniSub.setTextColor(DIM);
     }
 
     final Runnable uiRun = new Runnable() {
@@ -2122,19 +2067,11 @@ public class MainActivity extends Activity {
     };
 
     void updatePlayerUi() {
-        if (mini == null) return;
+        if (queueView == null) return;
         Player.Track t = Player.cur();
         boolean on = t != null;
-        mini.setVisibility(on ? View.VISIBLE : View.GONE);
         if (on) {
             ensureLyricsLoaded(t);
-            miniTitle.setText(t.title);
-            miniToggleBtn.setType(Player.paused ? IconView.PLAY : IconView.PAUSE);
-            String k = t.akey == null ? "" : t.akey;
-            if (!k.equals(miniKey)) {
-                miniKey = k;
-                ArtCache.load(miniArt, t.akey);
-            }
             if (!t.uri.equals(heroArtKey)) {
                 heroArtKey = t.uri;
                 if (pArt != null) ArtCache.loadHero(this, pArt, t.uri, t.akey);
@@ -2176,13 +2113,11 @@ public class MainActivity extends Activity {
                 }
             }
             syncActionStates(t);
-            updateLyricPreviewText(Player.position(), t);
             if (!progTicking) {
                 progTicking = true;
                 h.post(progRun);
             }
         } else {
-            miniKey = null;
             heroArtKey = null;
             lyricsLoadedUri = null;
             curLyrics = Lyrics.Result.EMPTY;
@@ -2212,8 +2147,6 @@ public class MainActivity extends Activity {
             }
             int p = Player.position(), d = Player.duration();
             float f = d > 0 ? p / (float) d : 0f;
-            miniProg.set(f);
-            updateLyricPreviewText(p, t);
             if (queueOpen) {
                 if (!pSeek.isDragging()) {
                     pSeek.setValue(f);
@@ -2278,6 +2211,8 @@ public class MainActivity extends Activity {
             pPageTitle.setText(playerPage == PAGE_QUEUE ? "Queue" : (playerPage == PAGE_LYRICS ? "Lyrics" : "Now Playing"));
         }
         if (pQueueBtn != null) pQueueBtn.setColor(playerPage == PAGE_QUEUE ? ACC : IconView.ICON);
+        if (pQTab != null) pQTab.setColor(playerPage == PAGE_QUEUE ? ACC : DIM);
+        if (pPlTab != null) pPlTab.setColor(playerPage == PAGE_QUEUE ? DIM : ACC);
         if (pLyricsBtn != null) {
             pLyricsBtn.setColor(playerPage == PAGE_LYRICS ? ACC : IconView.ICON);
         }
@@ -2352,11 +2287,7 @@ public class MainActivity extends Activity {
         setLibrarySearch(!librarySearchVisible());
     }
 
-    // player opens / closes instantly (no slide animation)
-    void animateOpenQueue() {
-        openQueue(PAGE_NOW);
-    }
-
+    // player closes instantly (no slide animation)
     void animateCloseQueue() {
         if (!queueOpen || slAnimating) return;
         closeQueue();
@@ -2484,56 +2415,6 @@ public class MainActivity extends Activity {
             Player.next();
         }
     };
-
-    LinearLayout buildMini() {
-        mini = new LinearLayout(this);
-        mini.setOrientation(LinearLayout.VERTICAL);
-        GradientDrawable mg = new GradientDrawable();
-        mg.setColor(CARD);
-        mg.setCornerRadius(dp(14));
-        mini.setBackground(mg);
-        mini.setVisibility(View.GONE);
-
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(10), dp(8), dp(4), dp(4));
-        row.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                animateOpenQueue();
-            }
-        });
-        miniArt = new ImageView(this);
-        miniArt.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        miniArt.setBackgroundColor(0xFF2A2A2A);
-        row.addView(miniArt, new LinearLayout.LayoutParams(dp(42), dp(42)));
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-        miniTitle = tv(14, FG, false);
-        miniSub = tv(12, DIM, false);
-        for (TextView t : new TextView[]{miniTitle, miniSub}) {
-            t.setSingleLine(true);
-            t.setEllipsize(TextUtils.TruncateAt.END);
-            col.addView(t);
-        }
-        LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
-        cl.leftMargin = dp(10);
-        row.addView(col, cl);
-        miniFavBtn = ctl("Toggle favourite", IconView.HEART, 0.85f, v -> toggleCurrentFav());
-        row.addView(miniFavBtn, new LinearLayout.LayoutParams(dp(34), dp(38)));
-        row.addView(ctl("Previous", IconView.PREV, 0.92f, onPrev), new LinearLayout.LayoutParams(dp(36), dp(38)));
-        miniToggleBtn = ctl("Play or pause", IconView.PAUSE, 1.0f, onToggle);
-        row.addView(miniToggleBtn, new LinearLayout.LayoutParams(dp(38), dp(38)));
-        row.addView(ctl("Next", IconView.NEXT, 0.92f, onNext), new LinearLayout.LayoutParams(dp(36), dp(38)));
-        mini.addView(row);
-
-        miniProg = new ProgressLine(this);
-        LinearLayout.LayoutParams pl = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(2));
-        pl.setMargins(dp(14), 0, dp(14), dp(7));
-        mini.addView(miniProg, pl);
-        return mini;
-    }
 
     LinearLayout buildQueue() {
         queueView = new LinearLayout(this);
@@ -3200,16 +3081,33 @@ public class MainActivity extends Activity {
         return b;
     }
 
-    // Bottom dock shared by the library and the player screens: Songs | Player | Albums | Artists | Playlists | Folders
+    // Bottom dock shared by the library and the player screens: Songs | Queue | Player | Albums | Artists | Playlists | Folders
+    // (swipe order follows this exact order, see DOCK_ORDER)
     LinearLayout buildDock(final boolean inPlayer) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        final int[] order = {2, -1, 0, 1, 3, 4};
         final int[] tabIcons = {IconView.ALBUM, IconView.ARTIST, IconView.SONG, IconView.PLAYLIST, IconView.FOLDER};
-        for (int k = 0; k < order.length; k++) {
-            final int idx = order[k];
+        for (int k = 0; k < DOCK_ORDER.length; k++) {
+            final int idx = DOCK_ORDER[k];
             IconView t;
-            if (idx < 0) {
+            if (idx == POS_QUEUE) {
+                t = new IconView(this, "Queue", IconView.QUEUE);
+                t.setColor(DIM);
+                t.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        if (inPlayer) {
+                            if (playerPage != PAGE_QUEUE) setPlayerPage(PAGE_QUEUE);
+                        } else if (Player.cur() != null) {
+                            openQueue(PAGE_QUEUE);
+                        } else {
+                            Toast.makeText(MainActivity.this, "Nothing is playing", Toast.LENGTH_SHORT).show();
+                        }
+                    }
+                });
+                if (inPlayer) pQTab = t;
+                else qTab = t;
+            } else if (idx == POS_PLAYER) {
                 t = new IconView(this, "Player", IconView.PLAYER);
                 t.setColor(inPlayer ? ACC : DIM);
                 t.setOnClickListener(new View.OnClickListener() {
@@ -3543,10 +3441,6 @@ public class MainActivity extends Activity {
         list.setEmptyView(empty);
         root.addView(body, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
 
-        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        mlp.setMargins(dp(12), dp(6), dp(12), 0);
-        root.addView(buildMini(), mlp);
-
         // search bar at the bottom
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
@@ -3847,7 +3741,6 @@ public class MainActivity extends Activity {
                                     lyricsView.updatePlayback(Player.position(), !Player.paused);
                                 }
                                 syncActionStates(cur);
-                                updateLyricPreviewText(Player.position(), cur);
                             }
                             Toast.makeText(MainActivity.this,
                                     "Embedded " + res.kindLabel() + " from " + res.provider,
@@ -4237,6 +4130,7 @@ public class MainActivity extends Activity {
             tabs[i].setColor(i == mode ? ACC : DIM);
         }
         if (plTab != null) plTab.setColor(DIM);
+        if (qTab != null) qTab.setColor(DIM);
         plActionRow.setVisibility(mode == 3 && !inPl() ? View.VISIBLE : View.GONE);
         updateInfo();
     }
