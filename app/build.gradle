@@ -15,6 +15,11 @@ def lastfmSecret = (localProps.getProperty('LASTFM_SECRET')
         ?: System.getenv('LASTFM_SECRET')
         ?: '').trim()
 
+// release signing: values come from the GitHub secrets (KEYSTORE_PATH is set by the workflow)
+def ksPath = System.getenv('KEYSTORE_PATH')
+def ksFile = ksPath ? file(ksPath) : null
+def hasReleaseKey = ksFile != null && ksFile.exists() && System.getenv('KEYSTORE_PASSWORD') && System.getenv('KEY_ALIAS')
+
 def escapeBuildConfig = { String s ->
     return '"' + s.replace('\\', '\\\\').replace('"', '\\"') + '"'
 }
@@ -37,13 +42,24 @@ android {
         buildConfig true
     }
 
+    signingConfigs {
+        if (hasReleaseKey) {
+            release {
+                storeFile ksFile
+                storePassword System.getenv('KEYSTORE_PASSWORD')
+                keyAlias System.getenv('KEY_ALIAS')
+                keyPassword System.getenv('KEY_PASSWORD') ?: System.getenv('KEYSTORE_PASSWORD')
+            }
+        }
+    }
+
     buildTypes {
         release {
             minifyEnabled true
             shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-            // signed with the debug key so the APK installs directly
-            signingConfig signingConfigs.debug
+            // signed with the release keystore from secrets; falls back to the debug key when secrets are absent
+            signingConfig hasReleaseKey ? signingConfigs.release : signingConfigs.debug
         }
     }
 
