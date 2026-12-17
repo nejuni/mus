@@ -2187,18 +2187,15 @@ public class MainActivity extends Activity {
         updateBack();
     }
 
-    // On Now Playing the body only takes the height it needs, so the seekbar/controls/volume sit right under
-    // the artwork and the spare space ends up at the bottom. Queue and Lyrics pages still fill the screen.
+    // The body always fills the space above the controls, on Now Playing, Queue and Lyrics alike, so the
+    // seekbar / play-pause row / volume bar sit at the exact same spot on every page (pinned above the dock).
     void applyPlayerBodyHeight() {
         if (playerBody == null || !(playerBody.getLayoutParams() instanceof LinearLayout.LayoutParams)) return;
         LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) playerBody.getLayoutParams();
-        boolean now = playerPage == PAGE_NOW;
-        if (playerFiller != null) playerFiller.setVisibility(now ? View.VISIBLE : View.GONE);
-        int hgt = now ? ViewGroup.LayoutParams.WRAP_CONTENT : 0;
-        float wt = now ? 0f : 1f;
-        if (lp.height != hgt || lp.weight != wt) {
-            lp.height = hgt;
-            lp.weight = wt;
+        if (playerFiller != null) playerFiller.setVisibility(View.GONE);
+        if (lp.height != 0 || lp.weight != 1f) {
+            lp.height = 0;
+            lp.weight = 1f;
             playerBody.setLayoutParams(lp);
         }
     }
@@ -2785,7 +2782,7 @@ public class MainActivity extends Activity {
         lyricsPane.addView(lyricsView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
         playerBody.addView(lyricsPane, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        queueView.addView(playerBody, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0));
+        queueView.addView(playerBody, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
 
         // ---- Bottom Deck: Scrubber -> Times -> [Lyrics | Shuffle | Prev | Play/Pause | Next | Repeat | Sleep] -> Volume Bar ----
         LinearLayout bottom = new LinearLayout(this);
@@ -2930,7 +2927,7 @@ public class MainActivity extends Activity {
         // spare space under the controls on Now Playing, so the dock stays pinned to the bottom
         playerFiller = new View(this);
         queueView.addView(playerFiller, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
-        playerFiller.setVisibility(View.VISIBLE);
+        playerFiller.setVisibility(View.GONE);
 
         // empty slot where the pinned dock (outer frame) sits, so this page keeps exactly the same layout
         queueView.addView(new View(this), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dockHeight()));
