@@ -2460,6 +2460,9 @@ public class MainActivity extends Activity {
         pPageTitle.setPadding(dp(6), dp(8), dp(6), dp(8));
         head.addView(pPageTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
 
+        pMoreBtn = ctl("More options", IconView.MORE, 0.95f, v -> showNowPlayingMoreMenu());
+        head.addView(pMoreBtn, new LinearLayout.LayoutParams(dp(42), dp(42)));
+
         pEqBtn = ctl("Equalizer", IconView.EQ, 0.95f, v -> EqController.showDialog(MainActivity.this,
                 () -> syncActionStates(Player.cur())));
         head.addView(pEqBtn, new LinearLayout.LayoutParams(dp(42), dp(42)));
@@ -2559,42 +2562,26 @@ public class MainActivity extends Activity {
             Player.Track tr = Player.cur();
             if (tr != null && tr.doc != null) showPlaylistPicker(Collections.singletonList(tr.doc));
         });
-        pMoreBtn = ctl("More options", IconView.MORE, 1.0f, v -> showNowPlayingMoreMenu());
+        // the toolbar is no longer shown on Now Playing (the buttons above stay created so state updates are harmless);
+        // "More options" now lives in the header next to the equalizer
 
-        for (IconView btn : new IconView[]{pFavBtn, pQueueBtn, pAddPlBtn, pMoreBtn}) {
-            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, dp(44), 1);
-            actRow.addView(btn, blp);
-        }
-        nowPane.addView(actRow, actRowLp);
 
-        // lyrics peek: fills the space under the action row, synced exactly like the full Lyrics page; tap opens it
+        // lyrics peek: sits directly on the page background (no card, no title), fills the space under the song
+        // info, synced exactly like the full Lyrics page; tap opens it
         peekCard = new LinearLayout(this);
         peekCard.setOrientation(LinearLayout.VERTICAL);
-        GradientDrawable peekBg = new GradientDrawable();
-        peekBg.setColor(CARD);
-        peekBg.setCornerRadius(dp(12));
-        peekCard.setBackground(peekBg);
-        peekCard.setPadding(dp(12), dp(8), dp(12), dp(6));
         peekCard.setClickable(true);
         peekCard.setOnClickListener(v -> setPlayerPage(PAGE_LYRICS));
-        LinearLayout peekHead = new LinearLayout(this);
-        peekHead.setOrientation(LinearLayout.HORIZONTAL);
-        peekHead.setGravity(Gravity.CENTER_VERTICAL);
-        TextView peekLbl = tv(11, DIM, false);
-        peekLbl.setText("Lyrics");
-        peekHead.addView(peekLbl, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        TextView peekOpen = tv(11, ACC, false);
-        peekOpen.setText("Open");
-        peekHead.addView(peekOpen);
-        peekCard.addView(peekHead);
         peekLyrics = new LyricsView(this);
         peekLyrics.setPeek(true);
         peekLyrics.setBlurEnabled(lyricsBlurEnabled);
         peekLyrics.setOnClickListener(v -> setPlayerPage(PAGE_LYRICS));
         peekCard.addView(peekLyrics, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
         LinearLayout.LayoutParams peekLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1);
-        peekLp.topMargin = dp(10);
-        peekLp.bottomMargin = dp(8);
+        peekLp.topMargin = dp(14);
+        peekLp.bottomMargin = dp(6);
+        peekLp.leftMargin = -dp(10);   // cancel the glow inset so the text lines up with the page padding
+        peekLp.rightMargin = -dp(10);
         nowPane.addView(peekCard, peekLp);
         playerBody.addView(nowPane, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 

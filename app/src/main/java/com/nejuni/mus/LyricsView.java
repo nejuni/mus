@@ -178,7 +178,7 @@ final class LyricsView extends View {
     void setPeek(boolean on) {
         if (peek == on) return;
         peek = on;
-        float em = on ? 19f * sp : emPx;
+        float em = on ? 21f * sp : emPx;
         textPaint.setTextSize(em);
         glowPaint.setTextSize(em);
         backPaint.setTextSize((on ? 14f : 20f) * sp);
@@ -189,7 +189,7 @@ final class LyricsView extends View {
     }
 
     private int padXPx() {
-        return Math.round((peek ? 4 : 24) * d);
+        return Math.round((peek ? 0 : 24) * d);
     }
 
     void setBlurEnabled(boolean enabled) {
