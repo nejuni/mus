@@ -202,8 +202,8 @@ public class MainActivity extends Activity {
 
     TextView statsTv, countTv, sortTv, chip, empty, clearBtn;
     final IconView[] tabs = new IconView[5];
-    final IconView[] ptabs = new IconView[5];
-    IconView plTab, pPlTab, qTab, pQTab;
+    IconView plTab, qTab;
+    LinearLayout dockBar;   // the single bottom dock, pinned in the outer frame (never slides with the pages)
     View playerFiller;
     IconView searchFab;
     View searchBar;
@@ -500,8 +500,11 @@ public class MainActivity extends Activity {
         ImageView ov = new ImageView(this);
         ov.setScaleType(ImageView.ScaleType.FIT_XY);
         ov.setImageBitmap(slSnap(of));
-        parent.addView(ov, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        if (searchFab != null && parent == slideFrame) searchFab.bringToFront();
+        FrameLayout.LayoutParams olp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        int at = (parent == slideFrame && dockBar != null) ? slideFrame.indexOfChild(dockBar) : -1;
+        // inserted just under the dock so the dock stays on top and pinned while the page snapshot slides
+        if (at >= 0) parent.addView(ov, at, olp);
+        else parent.addView(ov, olp);
         return ov;
     }
 
@@ -556,6 +559,7 @@ public class MainActivity extends Activity {
             slNav = snapshot();
             slNavStack = new ArrayList<>(navStack);
             gotoLibTab(target);
+            updateDockColors(target);
         } else if (toPlayerUi) {
             // library -> Queue/Player
             slKind = SL_TO_PLAYER;
@@ -2211,8 +2215,7 @@ public class MainActivity extends Activity {
             pPageTitle.setText(playerPage == PAGE_QUEUE ? "Queue" : (playerPage == PAGE_LYRICS ? "Lyrics" : "Now Playing"));
         }
         if (pQueueBtn != null) pQueueBtn.setColor(playerPage == PAGE_QUEUE ? ACC : IconView.ICON);
-        if (pQTab != null) pQTab.setColor(playerPage == PAGE_QUEUE ? ACC : DIM);
-        if (pPlTab != null) pPlTab.setColor(playerPage == PAGE_QUEUE ? DIM : ACC);
+        updateDockColors();
         if (pLyricsBtn != null) {
             pLyricsBtn.setColor(playerPage == PAGE_LYRICS ? ACC : IconView.ICON);
         }
@@ -2308,6 +2311,7 @@ public class MainActivity extends Activity {
         if (initialPage == PAGE_QUEUE && qList != null) {
             qList.setSelection(Math.max(0, qAdapter.viewPos(Player.index)));
         }
+        updateDockColors();
         updateBack();
     }
 
@@ -2316,6 +2320,7 @@ public class MainActivity extends Activity {
         qHighlight = -1;
         queueOpen = false;
         queueView.setVisibility(View.GONE);
+        updateDockColors();
         updateBack();
     }
 
@@ -2927,8 +2932,8 @@ public class MainActivity extends Activity {
         queueView.addView(playerFiller, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
         playerFiller.setVisibility(View.VISIBLE);
 
-        // same dock as the library, on every player page (Now Playing / Queue / Lyrics)
-        queueView.addView(buildDock(true), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        // empty slot where the pinned dock (outer frame) sits, so this page keeps exactly the same layout
+        queueView.addView(new View(this), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dockHeight()));
         return queueView;
     }
 
@@ -3081,11 +3086,32 @@ public class MainActivity extends Activity {
         return b;
     }
 
-    // Bottom dock shared by the library and the player screens: Queue | Player | Folders | Songs | Albums | Artists | Playlists | Search
+    int dockHeight() {
+        return dp(52);
+    }
+
+    // highlight for the dock: the screen currently shown (or the explicit target while a swipe is in progress)
+    void updateDockColors() {
+        int want = queueOpen ? (playerPage == PAGE_QUEUE ? POS_QUEUE : POS_PLAYER) : mode;
+        updateDockColors(want);
+    }
+
+    void updateDockColors(int want) {
+        for (int i = 0; i < tabs.length; i++) {
+            if (tabs[i] != null) tabs[i].setColor(i == want ? ACC : DIM);
+        }
+        if (qTab != null) qTab.setColor(want == POS_QUEUE ? ACC : DIM);
+        if (plTab != null) plTab.setColor(want == POS_PLAYER ? ACC : DIM);
+    }
+
+    // The one bottom dock, pinned in the outer frame above both pages (library and player), so it never moves
+    // while the pages slide: Queue | Player | Folders | Songs | Albums | Artists | Playlists | Search
     // (swipe order follows this exact order, see DOCK_ORDER)
-    LinearLayout buildDock(final boolean inPlayer) {
+    LinearLayout buildDock() {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setBackgroundColor(BG);
+        row.setClickable(true);
         final int[] tabIcons = {IconView.ALBUM, IconView.ARTIST, IconView.SONG, IconView.PLAYLIST, IconView.FOLDER};
         for (int k = 0; k < DOCK_ORDER.length; k++) {
             final int idx = DOCK_ORDER[k];
@@ -3096,7 +3122,7 @@ public class MainActivity extends Activity {
                 t.setOnClickListener(new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
-                        if (inPlayer) {
+                        if (queueOpen) {
                             if (playerPage != PAGE_QUEUE) setPlayerPage(PAGE_QUEUE);
                         } else if (Player.cur() != null) {
                             openQueue(PAGE_QUEUE);
@@ -3105,15 +3131,14 @@ public class MainActivity extends Activity {
                         }
                     }
                 });
-                if (inPlayer) pQTab = t;
-                else qTab = t;
+                qTab = t;
             } else if (idx == POS_PLAYER) {
                 t = new IconView(this, "Player", IconView.PLAYER);
-                t.setColor(inPlayer ? ACC : DIM);
+                t.setColor(DIM);
                 t.setOnClickListener(new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
-                        if (inPlayer) {
+                        if (queueOpen) {
                             if (playerPage != PAGE_NOW) setPlayerPage(PAGE_NOW);
                         } else if (Player.cur() != null) {
                             openQueue(PAGE_NOW);
@@ -3122,16 +3147,15 @@ public class MainActivity extends Activity {
                         }
                     }
                 });
-                if (inPlayer) pPlTab = t;
-                else plTab = t;
+                plTab = t;
             } else {
                 String label = TABS[idx].charAt(0) + TABS[idx].substring(1).toLowerCase(Locale.ROOT);
                 t = new IconView(this, label, tabIcons[idx]);
-                t.setColor(inPlayer ? DIM : (idx == mode ? ACC : DIM));
+                t.setColor(idx == mode && !queueOpen ? ACC : DIM);
                 t.setOnClickListener(new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
-                        if (inPlayer) {
+                        if (queueOpen) {
                             closeQueue();
                             if (mode != idx) selectTab(idx);
                         } else {
@@ -3139,8 +3163,7 @@ public class MainActivity extends Activity {
                         }
                     }
                 });
-                if (inPlayer) ptabs[idx] = t;
-                else tabs[idx] = t;
+                tabs[idx] = t;
             }
             row.addView(t, new LinearLayout.LayoutParams(0, dp(48), 1));
         }
@@ -3224,9 +3247,7 @@ public class MainActivity extends Activity {
         top.addView(settingsBtn, new LinearLayout.LayoutParams(dp(44), dp(44)));
         root.addView(top);
 
-        // dock (tap active tab -> scroll smoothly to top) - placed at the very bottom, below search
-        LinearLayout tabRow = buildDock(false);
-        // (tabRow is added at the bottom, below the search bar)
+        // the dock is a single pinned bar in the outer frame (see below); this page only reserves its space
 
         // multi-select batch action bar
         selectBarHost = new LinearLayout(this);
@@ -3503,15 +3524,18 @@ public class MainActivity extends Activity {
         blp.setMargins(dp(12), dp(6), dp(64), dp(2));
         root.addView(bar, blp);
 
-        // tab bar at the very bottom, below the search bar
-        tabRow.setPadding(0, 0, 0, dp(4));
-        root.addView(tabRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        // empty slot at the very bottom, below the search bar, where the pinned dock sits
+        root.addView(new View(this), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dockHeight()));
 
         root.setFocusable(true);
         root.setFocusableInTouchMode(true);
         root.requestFocus();
         frame.addView(root, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         frame.addView(buildQueue(), new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        // pinned dock: above both pages (they slide underneath it), below settings and the search button
+        dockBar = buildDock();
+        frame.addView(dockBar, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
+        updateDockColors();
         frame.addView(buildSettings(), new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         // search icon that stays on top of every screen (library, player, queue, settings)
@@ -4126,11 +4150,7 @@ public class MainActivity extends Activity {
     };
 
     void refreshUi() {
-        for (int i = 0; i < 5; i++) {
-            tabs[i].setColor(i == mode ? ACC : DIM);
-        }
-        if (plTab != null) plTab.setColor(DIM);
-        if (qTab != null) qTab.setColor(DIM);
+        updateDockColors();
         plActionRow.setVisibility(mode == 3 && !inPl() ? View.VISIBLE : View.GONE);
         updateInfo();
     }
