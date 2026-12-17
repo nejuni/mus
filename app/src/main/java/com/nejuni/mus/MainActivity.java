@@ -44,6 +44,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
 import android.view.WindowInsets;
+import android.view.animation.AccelerateInterpolator;
 import android.view.animation.DecelerateInterpolator;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
@@ -198,7 +199,9 @@ public class MainActivity extends Activity {
     }
 
     TextView statsTv, countTv, sortTv, chip, empty, clearBtn;
-    final TextView[] tabs = new TextView[5];
+    final IconView[] tabs = new IconView[5];
+    IconView searchFab;
+    View searchBar;
     EditText search;
     RefreshView refresh;
 
@@ -304,8 +307,12 @@ public class MainActivity extends Activity {
             if (playerPage != PAGE_NOW) {
                 setPlayerPage(PAGE_NOW);
             } else {
-                closeQueue();
+                animateCloseQueue();
             }
+            return true;
+        }
+        if (librarySearchVisible()) {
+            setLibrarySearch(false);
             return true;
         }
         if (selecting) {
@@ -493,10 +500,18 @@ public class MainActivity extends Activity {
             float dx = ev.getRawX() - slDownX, dy = ev.getRawY() - slDownY;
             if (!slActive) {
                 if (Math.abs(dy) > dp(20) && Math.abs(dy) > Math.abs(dx)) {
-                    slDisarm();
-                    return false;
-                }
-                if (Math.abs(dx) > dp(16) && Math.abs(dx) > Math.abs(dy) * 1.6f) {
+                    if (dy > 0 && Math.abs(dy) > Math.abs(dx) * 1.4f && dnStart()) {
+                        MotionEvent c = MotionEvent.obtain(ev);
+                        c.setAction(MotionEvent.ACTION_CANCEL);
+                        super.dispatchTouchEvent(c);
+                        c.recycle();
+                        slActive = true;
+                        slKind = SL_DOWN;
+                    } else {
+                        slDisarm();
+                        return false;
+                    }
+                } else if (Math.abs(dx) > dp(16) && Math.abs(dx) > Math.abs(dy) * 1.6f) {
                     if (!slStart(dx > 0 ? 1 : -1)) {
                         slDisarm();
                         return false;
@@ -510,6 +525,10 @@ public class MainActivity extends Activity {
                     return false;
                 }
             }
+            if (slKind == SL_DOWN) {
+                dnMove(dy);
+                return true;
+            }
             slMove(dx);
             return true;
         }
@@ -517,6 +536,19 @@ public class MainActivity extends Activity {
             if (!slActive) {
                 slDisarm();
                 return false;
+            }
+            if (slKind == SL_DOWN) {
+                float vy = 0;
+                if (slVt != null) {
+                    slVt.computeCurrentVelocity(1000);
+                    vy = slVt.getYVelocity();
+                }
+                boolean close = a != MotionEvent.ACTION_CANCEL && vy > -dp(700)
+                        && (vy > dp(900) || dnY > dnH * 0.25f);
+                slDisarm();
+                slActive = true; // stays "active" until the settle animation ends
+                dnFinish(close);
+                return true;
             }
             float vx = 0;
             if (slVt != null) {
@@ -548,6 +580,7 @@ public class MainActivity extends Activity {
         ov.setScaleType(ImageView.ScaleType.FIT_XY);
         ov.setImageBitmap(slSnap(of));
         parent.addView(ov, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        if (searchFab != null && parent == slideFrame) searchFab.bringToFront();
         return ov;
     }
 
@@ -2292,6 +2325,148 @@ public class MainActivity extends Activity {
         }
     }
 
+    // ------------------------------------------------------------------ search icon behaviour
+
+    void showImeFor(final EditText e) {
+        e.requestFocus();
+        e.post(new Runnable() {
+            @Override
+            public void run() {
+                InputMethodManager im = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+                if (im != null) im.showSoftInput(e, InputMethodManager.SHOW_IMPLICIT);
+            }
+        });
+    }
+
+    boolean librarySearchVisible() {
+        return searchBar != null && searchBar.getVisibility() == View.VISIBLE;
+    }
+
+    void setLibrarySearch(boolean show) {
+        if (searchBar == null || search == null) return;
+        if (show) {
+            searchBar.setVisibility(View.VISIBLE);
+            showImeFor(search);
+        } else {
+            if (search.length() > 0) search.setText("");
+            search.clearFocus();
+            InputMethodManager im = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (im != null) im.hideSoftInputFromWindow(search.getWindowToken(), 0);
+            searchBar.setVisibility(View.GONE);
+        }
+    }
+
+    void onSearchFab() {
+        if (settingsOpen) {
+            closeSettings();
+            setLibrarySearch(true);
+            return;
+        }
+        if (queueOpen) {
+            if (playerPage == PAGE_QUEUE && qSearch != null) {
+                showImeFor(qSearch);
+                return;
+            }
+            closeQueue();
+            setLibrarySearch(true);
+            return;
+        }
+        setLibrarySearch(!librarySearchVisible());
+    }
+
+    // minimal slide-up + fade when the player opens from the mini player
+    void animateOpenQueue() {
+        openQueue(PAGE_NOW);
+        if (!queueOpen) return;
+        queueView.animate().cancel();
+        queueView.setAlpha(0f);
+        queueView.setTranslationY(dp(40));
+        queueView.animate().alpha(1f).translationY(0f).setDuration(220)
+                .setInterpolator(new DecelerateInterpolator()).start();
+    }
+
+    // minimal slide-down + fade when the player is closed with the back arrow / back button
+    void animateCloseQueue() {
+        if (!queueOpen || slAnimating) return;
+        slAnimating = true;
+        queueView.animate().cancel();
+        queueView.animate().alpha(0f).translationY(dp(64)).setDuration(170)
+                .setInterpolator(new AccelerateInterpolator())
+                .withEndAction(new Runnable() {
+                    @Override
+                    public void run() {
+                        closeQueue();
+                        queueView.setTranslationY(0f);
+                        queueView.setAlpha(1f);
+                        slAnimating = false;
+                    }
+                }).start();
+    }
+
+    // ------------------------------------------------------------------ swipe-down to close the player
+    static final int SL_DOWN = 5;
+    float dnY;
+    int dnH;
+
+    boolean dnStart() {
+        if (!queueOpen || settingsOpen || playerPage != PAGE_NOW || queueView == null) return false;
+        dnH = queueView.getHeight();
+        if (dnH <= 0) return false;
+        dnY = 0;
+        queueView.animate().cancel();
+        return true;
+    }
+
+    void dnApply(float y) {
+        float pr = Math.max(0f, Math.min(1f, y / Math.max(1, dnH)));
+        queueView.setTranslationY(y);
+        queueView.setAlpha(1f - 0.3f * pr);
+        // library underneath gently scales/fades in as the player moves away
+        float sc = 0.95f + 0.05f * pr;
+        slideRoot.setScaleX(sc);
+        slideRoot.setScaleY(sc);
+        slideRoot.setAlpha(0.55f + 0.45f * pr);
+    }
+
+    void dnMove(float dy) {
+        dnY = Math.max(0f, dy - dp(20));
+        dnApply(dnY);
+    }
+
+    void dnReset() {
+        queueView.setTranslationY(0f);
+        queueView.setAlpha(1f);
+        slideRoot.setScaleX(1f);
+        slideRoot.setScaleY(1f);
+        slideRoot.setAlpha(1f);
+    }
+
+    void dnFinish(final boolean commit) {
+        slAnimating = true;
+        final float from = dnY;
+        final float to = commit ? dnH : 0f;
+        ValueAnimator va = ValueAnimator.ofFloat(from, to);
+        va.setDuration(commit ? 200L : 180L);
+        va.setInterpolator(new DecelerateInterpolator());
+        va.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+            @Override
+            public void onAnimationUpdate(ValueAnimator an) {
+                dnApply((Float) an.getAnimatedValue());
+            }
+        });
+        va.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(Animator an) {
+                if (commit) closeQueue();
+                dnReset();
+                slKind = 0;
+                slActive = false;
+                slAnimating = false;
+            }
+        });
+        va.start();
+    }
+
     void openQueue(int initialPage) {
         if (Player.cur() == null) return;
         hideKeyboardAndClearFocus();
@@ -2431,7 +2606,7 @@ public class MainActivity extends Activity {
         row.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                openQueue(PAGE_NOW);
+                animateOpenQueue();
             }
         });
         miniArt = new ImageView(this);
@@ -2481,7 +2656,7 @@ public class MainActivity extends Activity {
             @Override
             public void onClick(View v) {
                 if (playerPage != PAGE_NOW) setPlayerPage(PAGE_NOW);
-                else closeQueue();
+                else animateCloseQueue();
             }
         }), new LinearLayout.LayoutParams(dp(44), dp(44)));
 
@@ -2532,7 +2707,7 @@ public class MainActivity extends Activity {
                 float dx = e2.getX() - e1.getX();
                 float dy = e2.getY() - e1.getY();
                 if (dy > Math.abs(dx) * 1.2f && dy > dp(56)) {
-                    closeQueue();
+                    animateCloseQueue();
                     return true;
                 }
                 return false;
@@ -2742,7 +2917,7 @@ public class MainActivity extends Activity {
         qBar.addView(qSearch, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         qBar.addView(qClear, new LinearLayout.LayoutParams(dp(44), dp(44)));
         LinearLayout.LayoutParams qbLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        qbLp.setMargins(dp(12), dp(4), dp(12), dp(10));
+        qbLp.setMargins(dp(12), dp(4), dp(64), dp(10));
         qPane.addView(qBar, qbLp);
 
         qUndoBar = new LinearLayout(this);
@@ -2966,7 +3141,9 @@ public class MainActivity extends Activity {
 
         volRow.addView(new IconView(this, "Volume up", IconView.VOL_HIGH).setScale(0.8f).decorative(),
                 new LinearLayout.LayoutParams(dp(26), dp(28)));
-        bottom.addView(volRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams volRowLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        volRowLp.rightMargin = dp(44); // room for the floating search icon
+        bottom.addView(volRow, volRowLp);
 
         queueView.addView(bottom);
         return queueView;
@@ -3201,10 +3378,10 @@ public class MainActivity extends Activity {
         for (int pos = 0; pos < 5; pos++) {
             final int i = TAB_ORDER[pos];
             final int idx = i;
-            TextView t = tv(12, DIM, true);
-            t.setText(TABS[i]);
-            t.setGravity(Gravity.CENTER);
-            t.setPadding(0, dp(10), 0, dp(10));
+            final int[] tabIcons = {IconView.ALBUM, IconView.ARTIST, IconView.SONG, IconView.PLAYLIST, IconView.FOLDER};
+            String label = TABS[i].charAt(0) + TABS[i].substring(1).toLowerCase(Locale.ROOT);
+            IconView t = new IconView(this, label, tabIcons[i]);
+            t.setColor(DIM);
             t.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
@@ -3212,8 +3389,10 @@ public class MainActivity extends Activity {
                 }
             });
             tabs[i] = t;
-            tabRow.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            tabRow.addView(t, new LinearLayout.LayoutParams(0, dp(48), 1));
         }
+        // empty slot at the end of the bar: the always-visible search button floats over it
+        tabRow.addView(new View(this), new LinearLayout.LayoutParams(dp(56), dp(48)));
         // (tabRow is added at the bottom, below the search bar)
 
         // multi-select batch action bar
@@ -3441,6 +3620,8 @@ public class MainActivity extends Activity {
         sg.setColor(CARD);
         sg.setCornerRadius(dp(24));
         bar.setBackground(sg);
+        bar.setVisibility(View.GONE);
+        searchBar = bar;
         search = new EditText(this);
         search.setHint("Search songs, artists, albums");
         search.setHintTextColor(DIM);
@@ -3490,7 +3671,7 @@ public class MainActivity extends Activity {
         });
         bar.addView(clearBtn, new LinearLayout.LayoutParams(dp(44), dp(44)));
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        blp.setMargins(dp(12), dp(6), dp(12), dp(2));
+        blp.setMargins(dp(12), dp(6), dp(64), dp(2));
         root.addView(bar, blp);
 
         // tab bar at the very bottom, below the search bar
@@ -3503,6 +3684,21 @@ public class MainActivity extends Activity {
         frame.addView(root, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         frame.addView(buildQueue(), new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         frame.addView(buildSettings(), new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // search icon that stays on top of every screen (library, player, queue, settings)
+        searchFab = new IconView(this, "Search", IconView.SEARCH);
+        searchFab.setColor(FG);
+        GradientDrawable fabBg = new GradientDrawable();
+        fabBg.setShape(GradientDrawable.OVAL);
+        fabBg.setColor(CARD);
+        fabBg.setStroke(dp(1), 0xFF2E2E2E);
+        searchFab.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x33FFFFFF), fabBg,
+                new android.graphics.drawable.ShapeDrawable(new android.graphics.drawable.shapes.OvalShape())));
+        searchFab.setOnClickListener(v -> onSearchFab());
+        FrameLayout.LayoutParams fabLp = new FrameLayout.LayoutParams(dp(48), dp(48), Gravity.BOTTOM | Gravity.END);
+        fabLp.setMargins(0, 0, dp(6), dp(4));
+        frame.addView(searchFab, fabLp);
         setContentView(frame);
     }
 
@@ -3760,7 +3956,7 @@ public class MainActivity extends Activity {
         ScrollView sv = new ScrollView(this);
         settingsContent = new LinearLayout(this);
         settingsContent.setOrientation(LinearLayout.VERTICAL);
-        settingsContent.setPadding(dp(16), dp(4), dp(16), dp(28));
+        settingsContent.setPadding(dp(16), dp(4), dp(16), dp(80));
         sv.addView(settingsContent);
         settingsView.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
         return settingsView;
@@ -4103,9 +4299,7 @@ public class MainActivity extends Activity {
 
     void refreshUi() {
         for (int i = 0; i < 5; i++) {
-            tabs[i].setTextColor(i == mode ? ACC : DIM);
-            tabs[i].setPaintFlags(i == mode ? tabs[i].getPaintFlags() | Paint.UNDERLINE_TEXT_FLAG
-                    : tabs[i].getPaintFlags() & ~Paint.UNDERLINE_TEXT_FLAG);
+            tabs[i].setColor(i == mode ? ACC : DIM);
         }
         plActionRow.setVisibility(mode == 3 && !inPl() ? View.VISIBLE : View.GONE);
         updateInfo();
