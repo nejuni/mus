@@ -175,6 +175,9 @@ public class MainActivity extends Activity {
     EditText qSearch;
     View qSearchBar;
     String qFilter = "";
+    ScrollView qResultsScroll;
+    LinearLayout qResults;
+    int qHighlight = -1;
     Adapter adapter;
     boolean ticking, wasRunning, volReg;
 
@@ -433,7 +436,8 @@ public class MainActivity extends Activity {
                 playerSwipeBlocked = touchInView(pSeek, ev.getRawX(), ev.getRawY())
                         || touchInView(pVolume, ev.getRawX(), ev.getRawY())
                         || (playerPage == PAGE_QUEUE && (touchOnQueueGripStrip(ev.getRawX(), ev.getRawY())
-                                || touchInView(qSearchBar, ev.getRawX(), ev.getRawY())));
+                                || touchInView(qSearchBar, ev.getRawX(), ev.getRawY())
+                                || touchInView(qResultsScroll, ev.getRawX(), ev.getRawY())));
             }
             playerSwipe.onTouchEvent(ev);
         }
@@ -2013,6 +2017,7 @@ public class MainActivity extends Activity {
 
     void closeQueue() {
         if (qSearch != null && qSearch.length() > 0) qSearch.setText("");
+        qHighlight = -1;
         queueOpen = false;
         queueView.setVisibility(View.GONE);
         updateBack();
@@ -2342,7 +2347,6 @@ public class MainActivity extends Activity {
         qList.setCb(new DragList.Cb() {
             @Override
             public void onMove(int from, int to) {
-                if (!qFilter.isEmpty()) return; // reordering is disabled while a search filter is active
                 Player.move(from, to);
             }
 
@@ -2358,7 +2362,29 @@ public class MainActivity extends Activity {
                 Player.jump(qAdapter.realIndex(pos));
             }
         });
-        qPane.addView(qList, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        FrameLayout qFrame = new FrameLayout(this);
+        qFrame.addView(qList, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        qResults = new LinearLayout(this);
+        qResults.setOrientation(LinearLayout.VERTICAL);
+        qResultsScroll = new ScrollView(this) {
+            @Override
+            protected void onMeasure(int w, int h) {
+                int cap = Math.min(MeasureSpec.getSize(h), dp(300));
+                super.onMeasure(w, MeasureSpec.makeMeasureSpec(cap, MeasureSpec.AT_MOST));
+            }
+        };
+        GradientDrawable rbg = new GradientDrawable();
+        rbg.setColor(CARD);
+        rbg.setCornerRadius(dp(16));
+        qResultsScroll.setBackground(rbg);
+        qResultsScroll.setClipToOutline(true);
+        qResultsScroll.setVerticalScrollBarEnabled(false);
+        qResultsScroll.setVisibility(View.GONE);
+        qResultsScroll.addView(qResults, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        FrameLayout.LayoutParams rLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
+        rLp.setMargins(dp(8), 0, dp(8), dp(4));
+        qFrame.addView(qResultsScroll, rLp);
+        qPane.addView(qFrame, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
 
         // search bar at the bottom of the queue
         LinearLayout qBar = new LinearLayout(this);
@@ -2396,22 +2422,28 @@ public class MainActivity extends Activity {
             public void afterTextChanged(Editable s) {
                 qFilter = s.toString().trim().toLowerCase(Locale.ROOT);
                 qClear.setVisibility(qFilter.isEmpty() ? View.GONE : View.VISIBLE);
+                qHighlight = -1;
                 qAdapter.notifyDataSetChanged();
-                if (qFilter.isEmpty()) {
-                    qList.setSelection(Math.max(0, qAdapter.viewPos(Player.index)));
-                } else {
-                    qList.setSelection(0);
-                }
+                updateQResults();
             }
         });
         qSearch.setOnEditorActionListener(new TextView.OnEditorActionListener() {
             @Override
             public boolean onEditorAction(TextView v, int actionId, KeyEvent e) {
+                if (!qFilter.isEmpty()) {
+                    for (int i = 0; i < Player.queue.size(); i++) {
+                        if (qMatch(Player.queue.get(i))) {
+                            jumpToQueueTrack(i);
+                            return true;
+                        }
+                    }
+                }
                 InputMethodManager im = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
                 if (im != null) im.hideSoftInputFromWindow(v.getWindowToken(), 0);
                 return true;
             }
         });
+        qSearch.setOnClickListener(v -> updateQResults());
         qBar.addView(qSearch, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         qBar.addView(qClear, new LinearLayout.LayoutParams(dp(44), dp(44)));
         LinearLayout.LayoutParams qbLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -2645,6 +2677,108 @@ public class MainActivity extends Activity {
     }
 
     // ------------------------------------------------------------------ formatting
+
+    // ------------------------------------------------------------------ queue search popup
+
+    boolean qMatch(Player.Track t) {
+        return (t.title != null && t.title.toLowerCase(Locale.ROOT).contains(qFilter))
+                || (t.artist != null && t.artist.toLowerCase(Locale.ROOT).contains(qFilter))
+                || (t.album != null && t.album.toLowerCase(Locale.ROOT).contains(qFilter));
+    }
+
+    CharSequence qHilite(String text) {
+        if (text == null) return "";
+        int i = qFilter.isEmpty() ? -1 : text.toLowerCase(Locale.ROOT).indexOf(qFilter);
+        if (i < 0 || text.length() != text.toLowerCase(Locale.ROOT).length()) return text;
+        android.text.SpannableString ss = new android.text.SpannableString(text);
+        ss.setSpan(new android.text.style.ForegroundColorSpan(ACC), i, i + qFilter.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        ss.setSpan(new android.text.style.StyleSpan(android.graphics.Typeface.BOLD), i, i + qFilter.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return ss;
+    }
+
+    void updateQResults() {
+        if (qResults == null || qResultsScroll == null) return;
+        qResults.removeAllViews();
+        if (qFilter.isEmpty()) {
+            qResultsScroll.setVisibility(View.GONE);
+            return;
+        }
+        int n = 0;
+        for (int i = 0; i < Player.queue.size() && n < 100; i++) {
+            final Player.Track t = Player.queue.get(i);
+            if (!qMatch(t)) continue;
+            if (n > 0) {
+                View div = new View(this);
+                div.setBackgroundColor(0xFF3A3A3A);
+                LinearLayout.LayoutParams dl = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1);
+                dl.setMargins(dp(12), 0, dp(12), 0);
+                qResults.addView(div, dl);
+            }
+            n++;
+            final int real = i;
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(12), dp(8), dp(12), dp(8));
+            ImageView img = new ImageView(this);
+            img.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            img.setBackgroundColor(0xFF2A2A2A);
+            row.addView(img, new LinearLayout.LayoutParams(dp(44), dp(44)));
+            ArtCache.load(img, t.akey);
+            LinearLayout col = new LinearLayout(this);
+            col.setOrientation(LinearLayout.VERTICAL);
+            TextView t1 = tv(15, FG, false);
+            TextView t2 = tv(12, DIM, false);
+            TextView t3 = tv(12, DIM, false);
+            t1.setText(qHilite(t.title));
+            t2.setText(qHilite(t.artist));
+            t3.setText(qHilite(t.album));
+            for (TextView x : new TextView[]{t1, t2, t3}) {
+                x.setSingleLine(true);
+                x.setEllipsize(TextUtils.TruncateAt.END);
+                col.addView(x);
+            }
+            LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+            cl.leftMargin = dp(12);
+            row.addView(col, cl);
+            TextView dur = tv(12, DIM, false);
+            dur.setText(fmtDur(t.dur));
+            dur.setPadding(dp(8), 0, 0, 0);
+            row.addView(dur);
+            row.setOnClickListener(v -> jumpToQueueTrack(real));
+            qResults.addView(row);
+        }
+        if (n == 0) {
+            TextView none = tv(14, DIM, false);
+            none.setText("No matches");
+            none.setPadding(dp(18), dp(16), dp(18), dp(16));
+            qResults.addView(none);
+        }
+        qResultsScroll.setVisibility(View.VISIBLE);
+        qResultsScroll.scrollTo(0, 0);
+    }
+
+    // scroll the (unfiltered) queue to a track and highlight its row for a few seconds
+    void jumpToQueueTrack(final int real) {
+        if (real < 0 || real >= Player.queue.size()) return;
+        if (qResultsScroll != null) qResultsScroll.setVisibility(View.GONE);
+        if (qSearch != null) {
+            InputMethodManager im = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (im != null) im.hideSoftInputFromWindow(qSearch.getWindowToken(), 0);
+            qSearch.clearFocus();
+        }
+        qHighlight = real;
+        qAdapter.notifyDataSetChanged();
+        final Runnable scroll = () -> qList.setSelectionFromTop(real, dp(24));
+        qList.post(scroll);
+        qList.postDelayed(scroll, 300); // again after the keyboard has finished closing
+        qList.postDelayed(() -> {
+            if (qHighlight == real) {
+                qHighlight = -1;
+                qAdapter.notifyDataSetChanged();
+            }
+        }, 4500);
+    }
 
     static String fmtDur(long ms) {
         if (ms <= 0) return "";
@@ -3819,7 +3953,7 @@ public class MainActivity extends Activity {
     }
 
     final class QAdapter extends BaseAdapter {
-        // view position -> index in Player.queue (identity when no filter is active)
+        // view position -> index in Player.queue (always identity now; search uses a popup instead of filtering)
         final ArrayList<Integer> vis = new ArrayList<>();
 
         QAdapter() {
@@ -3828,15 +3962,7 @@ public class MainActivity extends Activity {
 
         void rebuild() {
             vis.clear();
-            for (int i = 0; i < Player.queue.size(); i++) {
-                if (qFilter.isEmpty() || matches(Player.queue.get(i))) vis.add(i);
-            }
-        }
-
-        boolean matches(Player.Track t) {
-            return (t.title != null && t.title.toLowerCase(Locale.ROOT).contains(qFilter))
-                    || (t.artist != null && t.artist.toLowerCase(Locale.ROOT).contains(qFilter))
-                    || (t.album != null && t.album.toLowerCase(Locale.ROOT).contains(qFilter));
+            for (int i = 0; i < Player.queue.size(); i++) vis.add(i);
         }
 
         int realIndex(int viewPos) {
@@ -3920,7 +4046,7 @@ public class MainActivity extends Activity {
             hd.t1.setTextColor(now ? ACC : FG);
             hd.t2.setText(t.artist + (t.album.isEmpty() ? "" : " \u00B7 " + t.album));
             hd.rm.setTag(p);
-            v.setBackgroundColor(vp == dragPos ? 0xFF2A2A2A : 0);
+            v.setBackgroundColor(vp == dragPos ? 0xFF2A2A2A : (p == qHighlight ? ((ACC & 0x00FFFFFF) | 0x40000000) : 0));
             ArtCache.load(hd.img, t.akey);
             return v;
         }
