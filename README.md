@@ -6,7 +6,7 @@ Dependency-free Android music player (pure Java, no external libraries) for ultr
 - **Library (`ALBUMS`, `ARTISTS`, `SONGS`, `PLAYLISTS`)**:
   - SAF folder tree scanning with live tag & artwork extraction, plus `.lrc` sidecar detection.
   - Tap the active tab to scroll back to the top.
-  - Multi-select on Albums and Songs for batch Play, Add to Queue, Add to Playlist, and M3U export.
+  - Multi-select on Albums and Songs for batch Play, Add to Queues, Add to Playlist, and M3U export.
   - Full local SQLite playlists: create, rename, delete, reorder tracks, Play / Play Next / Add to Queue, and `.m3u` import/export.
 - **Unified Queue / Now Playing Player**:
   - Switch seamlessly between the **Queue** list (drag to reorder, remove, clear upcoming, save as playlist) and **Synced Lyrics** (`ID3` `SYLT`/`USLT`/`TXXX`, FLAC/OGG/Opus `LYRICS`, M4A `©lyr`, WAV, and `.lrc` sidecars with line focus, smooth auto-scroll, gap indicators, and tap-to-seek).
