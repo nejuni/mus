@@ -145,14 +145,18 @@ final class PlaylistStore {
         }
     }
 
+    static final long FAV_PID = -100L;
+
     static ArrayList<Player.Track> tracks(SQLiteDatabase db, Uri tree, long pid) {
         ArrayList<Player.Track> out = new ArrayList<>();
         if (tree == null) return out;
-        Cursor c = db.rawQuery(
-                "SELECT s.doc,s.title,s.artist,s.album,s.akey,s.dur,s.lrc_doc "
-                        + "FROM playlist_songs ps JOIN songs s ON s.doc=ps.doc "
-                        + "WHERE ps.pid=? ORDER BY ps.pos ASC, ps._id ASC",
-                new String[]{Long.toString(pid)});
+        Cursor c = pid == FAV_PID
+                ? db.rawQuery("SELECT doc,title,artist,album,akey,dur,lrc_doc FROM songs WHERE fav=1 ORDER BY title COLLATE NOCASE", null)
+                : db.rawQuery(
+                        "SELECT s.doc,s.title,s.artist,s.album,s.akey,s.dur,s.lrc_doc "
+                                + "FROM playlist_songs ps JOIN songs s ON s.doc=ps.doc "
+                                + "WHERE ps.pid=? ORDER BY ps.pos ASC, ps._id ASC",
+                        new String[]{Long.toString(pid)});
         try {
             while (c.moveToNext()) {
                 String doc = c.getString(0);

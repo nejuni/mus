@@ -262,22 +262,37 @@ final class Player {
         changed();
     }
 
-    static void remove(int i) {
-        if (!active || i < 0 || i >= queue.size()) return;
+    static Track removeReturning(int i) {
+        if (!active || i < 0 || i >= queue.size()) return null;
         boolean wasCur = i == index;
         Track removed = queue.remove(i);
         canonical.remove(removed);
         if (queue.isEmpty()) {
             stop();
-            return;
+            return removed;
         }
         if (i < index) {
             index--;
         } else if (wasCur) {
             if (index >= queue.size()) index = queue.size() - 1;
             startCur(0);
-            return;
+            return removed;
         }
+        saveState();
+        changed();
+        return removed;
+    }
+
+    static void remove(int i) {
+        removeReturning(i);
+    }
+
+    static void insertAt(int pos, Track t) {
+        if (!active || t == null) return;
+        int safe = Math.max(0, Math.min(pos, queue.size()));
+        queue.add(safe, t);
+        if (safe <= index) index++;
+        if (!canonical.contains(t)) canonical.add(t);
         saveState();
         changed();
     }

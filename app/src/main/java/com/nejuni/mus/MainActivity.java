@@ -12,10 +12,13 @@ import android.content.UriPermission;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
+import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.media.AudioManager;
+import android.media.MediaExtractor;
+import android.media.MediaFormat;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -27,10 +30,13 @@ import android.text.InputType;
 import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.util.TypedValue;
+import android.view.GestureDetector;
 import android.view.Gravity;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
 import android.view.WindowInsets;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
@@ -59,6 +65,11 @@ public class MainActivity extends Activity {
     static final int REQ_TREE = 1;
     static final int REQ_CREATE_M3U = 2;
     static final int REQ_OPEN_M3U = 3;
+    static final long FAV_PID = PlaylistStore.FAV_PID;
+    static final int PAGE_NOW = 0;
+    static final int PAGE_QUEUE = 1;
+    static final int PAGE_LYRICS = 2;
+    static final int FAV_COLOR = 0xFFFF6B6B;
 
     static final int BG = 0xFF121212, FG = 0xFFEEEEEE, DIM = 0xFF9E9E9E, ACC = 0xFF4FC3F7, CARD = 0xFF1E1E1E;
     static final String[] TABS = {"ALBUMS", "ARTISTS", "SONGS", "PLAYLISTS"};
@@ -129,24 +140,36 @@ public class MainActivity extends Activity {
     long pendingExportPid = -1;
     List<Player.Track> pendingExportTracks;
 
-    // mini + unified Queue/Lyrics player UI
-    boolean started, queueOpen, playerLyricsTab, progTicking, showTotalDuration;
+    // mini + Now Playing / Queue / Lyrics player UI
+    boolean started, queueOpen, progTicking, showTotalDuration;
+    int playerPage = PAGE_NOW;
     int dragPos = -1;
     String miniKey, heroArtKey, lyricsLoadedUri;
     Lyrics.Result curLyrics = Lyrics.Result.EMPTY;
-    LinearLayout mini, queueView, plActionRow, selectBarHost;
+    Player.Track undoTrack;
+    int undoPos = -1;
+    LinearLayout mini, queueView, plActionRow, selectBarHost, nowPane, qPane, lyricsPane, qUndoBar;
     FrameLayout playerBody;
-    ImageView miniArt, pArt;
+    ImageView miniArt, pArt, pStripArt;
     TextView miniTitle, miniSub, playTv, qCount, qTimeLeft, qTimeRight, qTrackPos;
-    TextView pTitle, pSub, pLyricPreview, tabQueueBtn, tabLyricsBtn, sleepBadgeTv;
+    TextView pPageTitle, pTitle, pArtist, pAlbum, pStripTitle, pStripSub, pLyricPreview, sleepBadgeTv, qUndoText;
     ProgressLine miniProg;
     SeekCapsule pSeek, pVolume;
-    IconView miniToggleBtn, pPlayPauseBtn, pShuffleBtn, pRepeatBtn, pSleepBtn;
+    IconView miniFavBtn, miniToggleBtn, pPlayPauseBtn, pShuffleBtn, pRepeatBtn, pSleepBtn,
+            pFavBtn, pStripFavBtn, pActionSleepBtn, pQueueBtn, pLyricsBtn, pInfoBtn, pAddPlBtn, pEqBtn;
     DragList qList, list;
     LyricsView lyricsView;
     QAdapter qAdapter;
     Adapter adapter;
     boolean ticking, wasRunning, volReg;
+
+    boolean inPl() {
+        return fPlaylistId > 0 || fPlaylistId == FAV_PID;
+    }
+
+    boolean isFavPl() {
+        return fPlaylistId == FAV_PID;
+    }
 
     TextView statsTv, countTv, sortTv, chip, empty, clearBtn;
     final TextView[] tabs = new TextView[4];
@@ -176,6 +199,7 @@ public class MainActivity extends Activity {
         prefs = getSharedPreferences("p", MODE_PRIVATE);
         SleepTimer.fadeOutEnabled = prefs.getBoolean("sleepFade", true);
         showTotalDuration = prefs.getBoolean("showTotalDur", false);
+        for (int i = 0; i < 4; i++) sortIdx[i] = prefs.getInt("sort" + i, 0);
         String s = prefs.getString("tree", null);
         if (s != null) {
             Uri u = Uri.parse(s);
@@ -238,7 +262,11 @@ public class MainActivity extends Activity {
 
     boolean goBack() {
         if (queueOpen) {
-            closeQueue();
+            if (playerPage != PAGE_NOW) {
+                setPlayerPage(PAGE_NOW);
+            } else {
+                closeQueue();
+            }
             return true;
         }
         if (selecting) {
@@ -250,7 +278,7 @@ public class MainActivity extends Activity {
             updateBack();
             return true;
         }
-        if (fArtist != null || fAlbum != null || fPlaylistId > 0) {
+        if (fArtist != null || fAlbum != null || inPl()) {
             clearFilters();
             return true;
         }
@@ -306,7 +334,7 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 33) {
             if (backHelper == null) backHelper = new BackHelper();
             backHelper.set(this,
-                    queueOpen || selecting || !navStack.isEmpty() || fArtist != null || fAlbum != null || fPlaylistId > 0,
+                    queueOpen || selecting || !navStack.isEmpty() || fArtist != null || fAlbum != null || inPl(),
                     new Runnable() {
                         @Override
                         public void run() {
@@ -578,7 +606,19 @@ public class MainActivity extends Activity {
                 try {
                     ArrayList<String> a = new ArrayList<>();
                     String sql;
-                    if (m == 3 && qPid > 0) {
+                    if (m == 3 && qPid == FAV_PID) {
+                        StringBuilder fw = new StringBuilder("fav=1");
+                        for (String t : qq.trim().split("\\s+")) {
+                            if (t.isEmpty()) continue;
+                            fw.append(" AND (title LIKE ? OR artist LIKE ? OR album LIKE ?)");
+                            String p = "%" + t + "%";
+                            a.add(p);
+                            a.add(p);
+                            a.add(p);
+                        }
+                        sql = "SELECT _id,title,artist,album,dur,akey,track,year,doc,_id "
+                                + "FROM songs WHERE " + fw + " ORDER BY " + SORT_SQL[2][sortIdx[2]];
+                    } else if (m == 3 && qPid > 0) {
                         a.add(Long.toString(qPid));
                         StringBuilder pw = new StringBuilder("ps.pid=?");
                         for (String t : qq.trim().split("\\s+")) {
@@ -593,18 +633,35 @@ public class MainActivity extends Activity {
                                 + "FROM playlist_songs ps JOIN songs s ON s.doc=ps.doc "
                                 + "WHERE " + pw + " ORDER BY ps.pos ASC, ps._id ASC";
                     } else if (m == 3) {
+                        String qTrim = qq.trim().toLowerCase(Locale.ROOT);
+                        boolean showFav = qTrim.isEmpty() || "favourites".contains(qTrim) || "favorites".contains(qTrim);
                         StringBuilder pw = new StringBuilder("1=1");
                         for (String t : qq.trim().split("\\s+")) {
                             if (t.isEmpty()) continue;
                             pw.append(" AND p.name LIKE ?");
                             a.add("%" + t + "%");
                         }
-                        sql = "SELECT p._id,p.name,COUNT(ps._id) cnt,COALESCE(SUM(s.dur),0) dur,"
+                        String[] plOuterSorts = {
+                                "name COLLATE NOCASE",
+                                "c_at DESC",
+                                "cnt DESC, name COLLATE NOCASE",
+                                "dur DESC, name COLLATE NOCASE"
+                        };
+                        String plOrder = plOuterSorts[Math.max(0, Math.min(plOuterSorts.length - 1, sort))];
+                        sql = "SELECT _id,name,cnt,dur,cover FROM ("
+                                + (showFav ? "SELECT " + FAV_PID + " AS _id,'Favourites' AS name,"
+                                        + "(SELECT COUNT(*) FROM songs WHERE fav=1) AS cnt,"
+                                        + "COALESCE((SELECT SUM(dur) FROM songs WHERE fav=1),0) AS dur,"
+                                        + "(SELECT akey FROM songs WHERE fav=1 ORDER BY _id DESC LIMIT 1) AS cover,"
+                                        + "0 AS ord, 0 AS c_at UNION ALL " : "")
+                                + "SELECT p._id,p.name,COUNT(ps._id) cnt,COALESCE(SUM(s.dur),0) dur,"
                                 + "(SELECT s2.akey FROM playlist_songs ps2 JOIN songs s2 ON s2.doc=ps2.doc "
-                                + "WHERE ps2.pid=p._id ORDER BY ps2.pos ASC, ps2._id ASC LIMIT 1) cover "
+                                + "WHERE ps2.pid=p._id ORDER BY ps2.pos ASC, ps2._id ASC LIMIT 1) cover,"
+                                + "1 AS ord, p.created_at AS c_at "
                                 + "FROM playlists p LEFT JOIN playlist_songs ps ON ps.pid=p._id "
                                 + "LEFT JOIN songs s ON s.doc=ps.doc "
-                                + "WHERE " + pw + " GROUP BY p._id ORDER BY " + SORT_SQL[3][sort];
+                                + "WHERE " + pw + " GROUP BY p._id"
+                                + ") ORDER BY ord ASC, " + plOrder;
                     } else {
                         String w = where(a, qa, qb, qq);
                         if (m == 0) {
@@ -627,9 +684,9 @@ public class MainActivity extends Activity {
                                 c.close();
                                 return;
                             }
-                            int viewMode = (m == 3 && qPid > 0) ? 4 : m;
+                            int viewMode = (m == 3 && (qPid > 0 || qPid == FAV_PID)) ? 4 : m;
                             adapter.swap(c, viewMode);
-                            list.setCb(viewMode == 4 && query.trim().isEmpty() && !selecting ? playlistDragCb : null);
+                            list.setCb(viewMode == 4 && qPid > 0 && query.trim().isEmpty() && !selecting ? playlistDragCb : null);
                             updateInfo();
                             if (pendPos >= 0) {
                                 list.setSelectionFromTop(pendPos, pendOff);
@@ -768,27 +825,130 @@ public class MainActivity extends Activity {
     }
 
     void showSong(long id) {
-        Cursor c = db.rawQuery("SELECT title,artist,aartist,album,year,track,dur,size,bitrate,ext,folder,lrc_doc FROM songs WHERE _id=?",
-                new String[]{Long.toString(id)});
+        Cursor c = db.rawQuery("SELECT doc FROM songs WHERE _id=?", new String[]{Long.toString(id)});
         try {
-            if (!c.moveToFirst()) return;
-            StringBuilder sb = new StringBuilder();
-            sb.append("Artist: ").append(c.getString(1)).append('\n');
-            sb.append("Album artist: ").append(c.getString(2)).append('\n');
-            sb.append("Album: ").append(c.getString(3)).append('\n');
-            if (c.getInt(4) > 0) sb.append("Year: ").append(c.getInt(4)).append('\n');
-            if (c.getInt(5) > 0) sb.append("Track: ").append(c.getInt(5)).append('\n');
-            sb.append("Length: ").append(fmtDur(c.getLong(6))).append('\n');
-            sb.append("Size: ").append(fmtSize(c.getLong(7))).append('\n');
-            if (c.getInt(8) > 0) sb.append("Bitrate: ").append(c.getInt(8) / 1000).append(" kbps\n");
-            sb.append("Format: ").append(c.getString(9)).append('\n');
-            sb.append("Folder: ").append(c.getString(10));
-            if (c.getString(11) != null) sb.append("\nSidecar LRC: Yes");
-            new AlertDialog.Builder(this).setTitle(c.getString(0)).setMessage(sb.toString())
-                    .setPositiveButton("OK", null).show();
+            if (c.moveToFirst()) showSongByDoc(c.getString(0), null);
         } finally {
             c.close();
         }
+    }
+
+    void showCurrentTrackInfo() {
+        Player.Track t = Player.cur();
+        if (t != null) showSongByDoc(t.doc, t);
+    }
+
+    void showSongByDoc(final String doc, final Player.Track fallback) {
+        final Uri tr = tree;
+        ex.execute(new Runnable() {
+            @Override
+            public void run() {
+                String title = fallback != null ? fallback.title : "";
+                String artist = fallback != null ? fallback.artist : "";
+                String aartist = "";
+                String album = fallback != null ? fallback.album : "";
+                int year = 0, track = 0, bitrate = 0, fav = 0;
+                long dur = fallback != null ? fallback.dur : 0L, size = 0L;
+                String ext = "", folder = "", lrcDoc = null;
+                String uriStr = fallback != null ? fallback.uri : null;
+                String lrcUri = fallback != null ? fallback.lrcUri : null;
+
+                if (doc != null && !doc.isEmpty()) {
+                    Cursor c = db.rawQuery(
+                            "SELECT title,artist,aartist,album,year,track,dur,size,bitrate,ext,folder,lrc_doc,fav FROM songs WHERE doc=?",
+                            new String[]{doc});
+                    try {
+                        if (c.moveToFirst()) {
+                            title = nz(c.getString(0));
+                            artist = nz(c.getString(1));
+                            aartist = nz(c.getString(2));
+                            album = nz(c.getString(3));
+                            year = c.getInt(4);
+                            track = c.getInt(5);
+                            dur = c.getLong(6);
+                            size = c.getLong(7);
+                            bitrate = c.getInt(8);
+                            ext = nz(c.getString(9));
+                            folder = nz(c.getString(10));
+                            lrcDoc = c.getString(11);
+                            fav = c.getInt(12);
+                            if (tr != null) {
+                                uriStr = DocumentsContract.buildDocumentUriUsingTree(tr, doc).toString();
+                                if (lrcDoc != null) lrcUri = DocumentsContract.buildDocumentUriUsingTree(tr, lrcDoc).toString();
+                            }
+                        }
+                    } finally {
+                        c.close();
+                    }
+                }
+
+                String codec = "";
+                int sampleRate = 0, channels = 0, detectedBitrate = bitrate;
+                if (uriStr != null) {
+                    MediaExtractor me = new MediaExtractor();
+                    try {
+                        me.setDataSource(MainActivity.this, Uri.parse(uriStr), null);
+                        for (int i = 0; i < me.getTrackCount(); i++) {
+                            MediaFormat fmt = me.getTrackFormat(i);
+                            String mime = fmt.getString(MediaFormat.KEY_MIME);
+                            if (mime != null && mime.startsWith("audio/")) {
+                                codec = mime.substring(6).toUpperCase(Locale.ROOT);
+                                if (fmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                                    sampleRate = fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE);
+                                }
+                                if (fmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                                    channels = fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
+                                }
+                                if (detectedBitrate <= 0 && fmt.containsKey(MediaFormat.KEY_BIT_RATE)) {
+                                    detectedBitrate = fmt.getInteger(MediaFormat.KEY_BIT_RATE);
+                                }
+                                break;
+                            }
+                        }
+                    } catch (Exception ignored) {
+                    } finally {
+                        me.release();
+                    }
+                }
+
+                Lyrics.Result lyr = uriStr != null ? Lyrics.load(MainActivity.this, uriStr, lrcUri) : Lyrics.Result.EMPTY;
+                final String dialogTitle = title.isEmpty() ? "Song Info" : title;
+                final StringBuilder sb = new StringBuilder();
+                sb.append("Artist: ").append(artist).append('\n');
+                if (!aartist.isEmpty() && !aartist.equals(artist)) sb.append("Album artist: ").append(aartist).append('\n');
+                if (!album.isEmpty()) sb.append("Album: ").append(album).append('\n');
+                if (year > 0) sb.append("Year: ").append(year).append('\n');
+                if (track > 0) sb.append("Track: ").append(track).append('\n');
+                if (dur > 0) sb.append("Length: ").append(fmtDur(dur)).append('\n');
+                if (size > 0) sb.append("Size: ").append(fmtSize(size)).append('\n');
+                String fmtStr = ext;
+                if (!codec.isEmpty() && !codec.equalsIgnoreCase(ext)) fmtStr = ext.isEmpty() ? codec : ext + " (" + codec + ")";
+                if (!fmtStr.isEmpty()) sb.append("Format: ").append(fmtStr).append('\n');
+                if (detectedBitrate > 0) sb.append("Bitrate: ").append(detectedBitrate / 1000).append(" kbps\n");
+                if (sampleRate > 0) {
+                    sb.append("Audio: ").append(String.format(Locale.US, "%.1f kHz", sampleRate / 1000f));
+                    if (channels == 1) sb.append(" \u00B7 Mono");
+                    else if (channels == 2) sb.append(" \u00B7 Stereo");
+                    else if (channels > 2) sb.append(" \u00B7 ").append(channels).append(" ch");
+                    sb.append('\n');
+                }
+                sb.append("Lyrics: ").append(lyr.label());
+                if (lrcDoc != null) sb.append(" (.lrc sidecar)");
+                sb.append('\n');
+                sb.append("Favourite: ").append(fav != 0 ? "Yes" : "No");
+                if (!folder.isEmpty()) sb.append("\nFolder: ").append(folder);
+                final String msg = sb.toString();
+
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (isDestroyed()) return;
+                        new AlertDialog.Builder(MainActivity.this).setTitle(dialogTitle).setMessage(msg)
+                                .setPositiveButton("OK", null).show();
+                    }
+                });
+            }
+        });
     }
 
     // ------------------------------------------------------------------ player & playlist actions
@@ -850,11 +1010,26 @@ public class MainActivity extends Activity {
 
     void playPlaylist(final long pid, final int how, final int startAt) {
         final Uri tr = tree;
-        if (tr == null || pid <= 0) return;
+        if (tr == null || (pid <= 0 && pid != FAV_PID)) return;
+        final String favOrder = SORT_SQL[2][sortIdx[2]];
         ex.execute(new Runnable() {
             @Override
             public void run() {
-                final ArrayList<Player.Track> out = PlaylistStore.tracks(db, tr, pid);
+                final ArrayList<Player.Track> out;
+                if (pid == FAV_PID) {
+                    out = new ArrayList<>();
+                    Cursor c = db.rawQuery("SELECT doc,title,artist,album,akey,dur,lrc_doc FROM songs WHERE fav=1 ORDER BY " + favOrder, null);
+                    try {
+                        while (c.moveToNext()) {
+                            Player.Track t = trackFromCursor(c, 0, 1, 2, 3, 4, 5, 6);
+                            if (t != null) out.add(t);
+                        }
+                    } finally {
+                        c.close();
+                    }
+                } else {
+                    out = PlaylistStore.tracks(db, tr, pid);
+                }
                 runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
@@ -892,15 +1067,13 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** "Play all": everything the current list shows (tab, playlist, filter, search), in list order. */
     void playShown() {
         if (adapter.getCount() == 0) return;
-        if (mode == 3 && fPlaylistId > 0 && query.trim().isEmpty()) {
+        if (mode == 3 && inPl() && query.trim().isEmpty()) {
             playPlaylist(fPlaylistId, 0, 0);
             return;
         }
-        if (mode == 3 && fPlaylistId <= 0) {
-            // Plays first playlist? Actually hide/disable Play all on Playlist list view, show on songs/albums/artists/playlist-detail
+        if (mode == 3 && !inPl()) {
             return;
         }
         ArrayList<String> a = new ArrayList<>();
@@ -1006,9 +1179,38 @@ public class MainActivity extends Activity {
                 .show();
     }
 
+    String docForSongId(long id) {
+        Cursor c = db.rawQuery("SELECT doc FROM songs WHERE _id=?", new String[]{Long.toString(id)});
+        try {
+            return c.moveToFirst() ? c.getString(0) : null;
+        } finally {
+            c.close();
+        }
+    }
+
+    void toggleCurrentFav() {
+        Player.Track t = Player.cur();
+        if (t == null || t.doc == null || t.doc.isEmpty()) return;
+        boolean fav = Db.toggleFav(db, t.doc);
+        syncFavButtons(t);
+        if (isFavPl() || (mode == 3 && !inPl())) reload();
+        Toast.makeText(this, fav ? "Added to Favourites" : "Removed from Favourites", Toast.LENGTH_SHORT).show();
+    }
+
     void showPlayMenu(final int m, final String key, final String name, final long plRowId) {
         if (m == 3) { // playlist row
             final long pid = Long.parseLong(key);
+            if (pid == FAV_PID) {
+                String[] items = new String[]{"Play", "Play next", "Add to queue", "Export .m3u"};
+                new AlertDialog.Builder(this).setTitle(name).setItems(items, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which) {
+                        if (which <= 2) playPlaylist(FAV_PID, which, 0);
+                        else requestCreateM3u(name, FAV_PID, null);
+                    }
+                }).show();
+                return;
+            }
             String[] items = new String[]{"Play", "Play next", "Add to queue", "Rename", "Export .m3u", "Delete"};
             new AlertDialog.Builder(this).setTitle(name).setItems(items, new DialogInterface.OnClickListener() {
                 @Override
@@ -1048,7 +1250,24 @@ public class MainActivity extends Activity {
             return;
         }
 
-        if (m == 4) { // song inside playlist
+        if (m == 4) { // song inside playlist (including Favourites)
+            if (isFavPl()) {
+                String[] items = new String[]{"Play", "Play next", "Add to queue", "Remove from Favourites", "Add to playlist", "Details"};
+                new AlertDialog.Builder(this).setTitle(name).setItems(items, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which) {
+                        if (which == 5) showSong(Long.parseLong(key));
+                        else if (which == 4) resolveDocsFor("_id=?", new String[]{key}, "_id", MainActivity.this::showPlaylistPicker);
+                        else if (which == 3) {
+                            String doc = docForSongId(Long.parseLong(key));
+                            if (doc != null) Db.setFavDocs(db, Collections.singletonList(doc), false);
+                            syncFavButtons(Player.cur());
+                            reload();
+                        } else playSql("_id=?", new String[]{key}, "_id", which, 0);
+                    }
+                }).show();
+                return;
+            }
             String[] items = new String[]{"Play", "Play next", "Add to queue", "Remove from playlist", "Details"};
             new AlertDialog.Builder(this).setTitle(name).setItems(items, new DialogInterface.OnClickListener() {
                 @Override
@@ -1063,17 +1282,40 @@ public class MainActivity extends Activity {
             return;
         }
 
-        String[] items = m == 2
-                ? new String[]{"Play", "Play next", "Add to queue", "Add to playlist", "Select items", "Details"}
-                : new String[]{m == 0 ? "Play album" : "Play all songs", "Play next", "Add to queue", "Add to playlist", "Select items"};
+        if (m == 2) {
+            final String songDoc = docForSongId(Long.parseLong(key));
+            final boolean isFav = Db.isFav(db, songDoc);
+            String[] items = new String[]{"Play", "Play next", "Add to queue",
+                    isFav ? "Remove from Favourites" : "Add to Favourites",
+                    "Add to playlist", "Select items", "Details"};
+            new AlertDialog.Builder(this).setTitle(name).setItems(items, new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface d, int which) {
+                    if (which == 6) {
+                        showSong(Long.parseLong(key));
+                    } else if (which == 5) {
+                        enterSelection(key);
+                    } else if (which == 4) {
+                        resolveDocsFor("_id=?", new String[]{key}, "_id", MainActivity.this::showPlaylistPicker);
+                    } else if (which == 3) {
+                        if (songDoc != null) {
+                            boolean nowFav = Db.toggleFav(db, songDoc);
+                            syncFavButtons(Player.cur());
+                            Toast.makeText(MainActivity.this, nowFav ? "Added to Favourites" : "Removed from Favourites", Toast.LENGTH_SHORT).show();
+                        }
+                    } else {
+                        playSql("_id=?", new String[]{key}, "_id", which, 0);
+                    }
+                }
+            }).show();
+            return;
+        }
+
+        String[] items = new String[]{m == 0 ? "Play album" : "Play all songs", "Play next", "Add to queue", "Add to playlist", "Select items"};
         new AlertDialog.Builder(this).setTitle(name).setItems(items, new DialogInterface.OnClickListener() {
             @Override
             public void onClick(DialogInterface d, int which) {
-                if (m == 2 && which == 5) {
-                    showSong(Long.parseLong(key));
-                    return;
-                }
-                if (which == 4 && (m == 0 || m == 2)) {
+                if (which == 4 && m == 0) {
                     enterSelection(key);
                     return;
                 }
@@ -1083,13 +1325,11 @@ public class MainActivity extends Activity {
                 }
                 if (which == 3) {
                     if (m == 0) resolveDocsFor("akey=?", new String[]{key}, GROUP_ORDER, MainActivity.this::showPlaylistPicker);
-                    else if (m == 1) resolveDocsFor("pa=? COLLATE NOCASE", new String[]{key}, GROUP_ORDER, MainActivity.this::showPlaylistPicker);
-                    else resolveDocsFor("_id=?", new String[]{key}, "_id", MainActivity.this::showPlaylistPicker);
+                    else resolveDocsFor("pa=? COLLATE NOCASE", new String[]{key}, GROUP_ORDER, MainActivity.this::showPlaylistPicker);
                     return;
                 }
                 if (m == 0) playSql("akey=?", new String[]{key}, GROUP_ORDER, which, 0);
-                else if (m == 1) playSql("pa=? COLLATE NOCASE", new String[]{key}, GROUP_ORDER, which, 0);
-                else playSql("_id=?", new String[]{key}, "_id", which, 0);
+                else playSql("pa=? COLLATE NOCASE", new String[]{key}, GROUP_ORDER, which, 0);
             }
         }).show();
     }
@@ -1191,6 +1431,10 @@ public class MainActivity extends Activity {
                             showPlaylistPicker(docs);
                         } else if (action == 4) {
                             requestCreateM3u("selection", -1, tracks);
+                        } else if (action == 5) {
+                            Db.setFavDocs(db, docs, true);
+                            syncFavButtons(Player.cur());
+                            Toast.makeText(MainActivity.this, "Added " + docs.size() + " to Favourites", Toast.LENGTH_SHORT).show();
                         } else {
                             deliver(tracks, action, 0);
                         }
@@ -1283,6 +1527,29 @@ public class MainActivity extends Activity {
 
     // ------------------------------------------------------------------ live player + lyrics
 
+    void syncFavButtons(Player.Track t) {
+        boolean fav = t != null && t.doc != null && Db.isFav(db, t.doc);
+        int icon = fav ? IconView.HEART_FILLED : IconView.HEART;
+        int col = fav ? FAV_COLOR : IconView.ICON;
+        if (pFavBtn != null) pFavBtn.setType(icon).setColor(col);
+        if (pStripFavBtn != null) pStripFavBtn.setType(icon).setColor(col);
+        if (miniFavBtn != null) miniFavBtn.setType(icon).setColor(col);
+    }
+
+    void syncActionStates(Player.Track t) {
+        syncFavButtons(t);
+        if (pLyricsBtn != null) {
+            pLyricsBtn.setColor(!curLyrics.lines.isEmpty() ? ACC : IconView.ICON);
+        }
+        if (pEqBtn != null) {
+            pEqBtn.setColor(EqController.isEnabled(this) ? ACC : IconView.ICON);
+        }
+        String st = SleepTimer.statusText();
+        if (pActionSleepBtn != null) {
+            pActionSleepBtn.setColor(st != null ? ACC : IconView.ICON);
+        }
+    }
+
     void ensureLyricsLoaded(final Player.Track t) {
         if (t == null) {
             lyricsLoadedUri = null;
@@ -1296,6 +1563,7 @@ public class MainActivity extends Activity {
         if (hit != null) {
             curLyrics = hit;
             if (lyricsView != null) lyricsView.setLyrics(hit);
+            syncActionStates(t);
             return;
         }
         curLyrics = Lyrics.Result.EMPTY;
@@ -1315,6 +1583,7 @@ public class MainActivity extends Activity {
                             lyricsView.setLyrics(loaded);
                             lyricsView.updatePlayback(Player.position(), !Player.paused);
                         }
+                        syncActionStates(Player.cur());
                         updateLyricPreviewText(Player.position(), Player.cur());
                     }
                 });
@@ -1331,7 +1600,7 @@ public class MainActivity extends Activity {
             if (pLyricPreview != null) {
                 pLyricPreview.setText("\u266A " + lyricLine);
                 pLyricPreview.setTextColor(ACC);
-                pLyricPreview.setVisibility(playerLyricsTab ? View.GONE : View.VISIBLE);
+                pLyricPreview.setVisibility(playerPage == PAGE_NOW ? View.VISIBLE : View.GONE);
             }
         } else {
             miniSub.setText(t.artist);
@@ -1363,13 +1632,24 @@ public class MainActivity extends Activity {
                 miniKey = k;
                 ArtCache.load(miniArt, t.akey);
             }
-            if (pArt != null && !t.uri.equals(heroArtKey)) {
+            if (!t.uri.equals(heroArtKey)) {
                 heroArtKey = t.uri;
-                ArtCache.loadHero(this, pArt, t.uri, t.akey);
+                if (pArt != null) ArtCache.loadHero(this, pArt, t.uri, t.akey);
+                if (pStripArt != null) ArtCache.load(pStripArt, t.akey);
             }
             if (pTitle != null) {
                 pTitle.setText(t.title);
-                pSub.setText(t.artist + (t.album.isEmpty() ? "" : " \u00B7 " + t.album));
+                pArtist.setText(t.artist);
+                if (!t.album.isEmpty()) {
+                    pAlbum.setText(t.album);
+                    pAlbum.setVisibility(View.VISIBLE);
+                } else {
+                    pAlbum.setVisibility(View.GONE);
+                }
+            }
+            if (pStripTitle != null) {
+                pStripTitle.setText(t.title);
+                pStripSub.setText(t.artist + (t.album.isEmpty() ? "" : " \u00B7 " + t.album));
             }
             if (pPlayPauseBtn != null) {
                 pPlayPauseBtn.setType(Player.paused ? IconView.PLAY : IconView.PAUSE);
@@ -1392,6 +1672,7 @@ public class MainActivity extends Activity {
                     sleepBadgeTv.setVisibility(View.GONE);
                 }
             }
+            syncActionStates(t);
             updateLyricPreviewText(Player.position(), t);
             if (!progTicking) {
                 progTicking = true;
@@ -1402,17 +1683,18 @@ public class MainActivity extends Activity {
             heroArtKey = null;
             lyricsLoadedUri = null;
             curLyrics = Lyrics.Result.EMPTY;
+            dismissQueueUndo(false);
         }
         if (queueOpen) {
             if (!on) {
                 closeQueue();
             } else {
-                qCount.setText(plural(Player.queue.size(), "song", "songs"));
+                if (qCount != null) qCount.setText(plural(Player.queue.size(), "song", "songs"));
                 if (qTrackPos != null) {
                     qTrackPos.setText((Player.index + 1) + " / " + Player.queue.size());
                 }
-                qAdapter.notifyDataSetChanged();
-                syncPlayerTabPills();
+                if (qAdapter != null) qAdapter.notifyDataSetChanged();
+                syncPlayerPageUi();
             }
         }
     }
@@ -1434,7 +1716,7 @@ public class MainActivity extends Activity {
                     pSeek.setValue(f);
                     updateTimeLabels(p, d);
                 }
-                if (lyricsView != null && playerLyricsTab) {
+                if (lyricsView != null && playerPage == PAGE_LYRICS) {
                     lyricsView.updatePlayback(p, !Player.paused);
                 }
                 if (sleepBadgeTv != null) {
@@ -1442,7 +1724,7 @@ public class MainActivity extends Activity {
                     if (st != null) sleepBadgeTv.setText(st);
                 }
             }
-            h.postDelayed(this, queueOpen && playerLyricsTab && !Player.paused ? 150L : 400L);
+            h.postDelayed(this, queueOpen && playerPage == PAGE_LYRICS && !Player.paused ? 150L : 400L);
         }
     };
 
@@ -1456,42 +1738,41 @@ public class MainActivity extends Activity {
         }
     }
 
-    void syncPlayerTabPills() {
-        if (tabQueueBtn == null || tabLyricsBtn == null) return;
-        qList.setVisibility(playerLyricsTab ? View.GONE : View.VISIBLE);
-        lyricsView.setVisibility(playerLyricsTab ? View.VISIBLE : View.GONE);
-
-        GradientDrawable qBg = new GradientDrawable();
-        qBg.setCornerRadius(dp(14));
-        qBg.setColor(!playerLyricsTab ? 0xFF263238 : 0x00000000);
-        tabQueueBtn.setBackground(qBg);
-        tabQueueBtn.setTextColor(!playerLyricsTab ? ACC : DIM);
-
-        GradientDrawable lBg = new GradientDrawable();
-        lBg.setCornerRadius(dp(14));
-        lBg.setColor(playerLyricsTab ? 0xFF263238 : 0x00000000);
-        tabLyricsBtn.setBackground(lBg);
-        tabLyricsBtn.setTextColor(playerLyricsTab ? ACC : DIM);
-
-        if (pLyricPreview != null) {
-            updateLyricPreviewText(Player.position(), Player.cur());
+    void setPlayerPage(int page) {
+        playerPage = page;
+        syncPlayerPageUi();
+        if (page == PAGE_QUEUE && qList != null) {
+            qList.setSelection(Math.max(0, Player.index));
         }
-        if (playerLyricsTab && lyricsView != null) {
+        updateBack();
+    }
+
+    void syncPlayerPageUi() {
+        if (nowPane == null || qPane == null || lyricsPane == null) return;
+        nowPane.setVisibility(playerPage == PAGE_NOW ? View.VISIBLE : View.GONE);
+        qPane.setVisibility(playerPage == PAGE_QUEUE ? View.VISIBLE : View.GONE);
+        lyricsPane.setVisibility(playerPage == PAGE_LYRICS ? View.VISIBLE : View.GONE);
+        if (pPageTitle != null) {
+            pPageTitle.setText(playerPage == PAGE_QUEUE ? "Queue" : (playerPage == PAGE_LYRICS ? "Lyrics" : "Now Playing"));
+        }
+        if (pQueueBtn != null) pQueueBtn.setColor(playerPage == PAGE_QUEUE ? ACC : IconView.ICON);
+        if (pLyricPreview != null) updateLyricPreviewText(Player.position(), Player.cur());
+        if (playerPage == PAGE_LYRICS && lyricsView != null) {
             lyricsView.updatePlayback(Player.position(), !Player.paused);
         }
     }
 
-    void openQueue(boolean openLyrics) {
+    void openQueue(int initialPage) {
         if (Player.cur() == null) return;
         queueOpen = true;
-        playerLyricsTab = openLyrics;
+        playerPage = initialPage;
         queueView.setVisibility(View.VISIBLE);
         int p = Player.position(), d = Player.duration();
         if (pSeek != null) pSeek.setValue(d > 0 ? p / (float) d : 0f);
         updateTimeLabels(p, d);
         updatePlayerUi();
         updateVolumeSlider();
-        if (!openLyrics) {
+        if (initialPage == PAGE_QUEUE && qList != null) {
             qList.setSelection(Math.max(0, Player.index));
         }
         updateBack();
@@ -1501,6 +1782,40 @@ public class MainActivity extends Activity {
         queueOpen = false;
         queueView.setVisibility(View.GONE);
         updateBack();
+    }
+
+    final Runnable hideUndoRun = new Runnable() {
+        @Override
+        public void run() {
+            dismissQueueUndo(true);
+        }
+    };
+
+    void removeQueueTrackWithUndo(int pos) {
+        if (pos < 0 || pos >= Player.queue.size()) return;
+        if (Player.queue.size() <= 1 || pos == Player.index) {
+            Player.remove(pos);
+            return;
+        }
+        Player.Track removed = Player.removeReturning(pos);
+        if (removed == null) return;
+        undoTrack = removed;
+        undoPos = pos;
+        h.removeCallbacks(hideUndoRun);
+        if (qUndoBar != null && qUndoText != null) {
+            qUndoText.setText("Removed \"" + removed.title + "\"");
+            qUndoBar.setVisibility(View.VISIBLE);
+            h.postDelayed(hideUndoRun, 4500L);
+        }
+    }
+
+    void dismissQueueUndo(boolean clearData) {
+        h.removeCallbacks(hideUndoRun);
+        if (clearData) {
+            undoTrack = null;
+            undoPos = -1;
+        }
+        if (qUndoBar != null) qUndoBar.setVisibility(View.GONE);
     }
 
     IconView ctl(String desc, int type, float scale, View.OnClickListener l) {
@@ -1550,7 +1865,7 @@ public class MainActivity extends Activity {
         row.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                openQueue(false);
+                openQueue(PAGE_NOW);
             }
         });
         miniArt = new ImageView(this);
@@ -1569,11 +1884,13 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
         cl.leftMargin = dp(10);
         row.addView(col, cl);
-        row.addView(ctl("Previous", IconView.PREV, 0.95f, onPrev), new LinearLayout.LayoutParams(dp(36), dp(38)));
+        miniFavBtn = ctl("Toggle favourite", IconView.HEART, 0.85f, v -> toggleCurrentFav());
+        row.addView(miniFavBtn, new LinearLayout.LayoutParams(dp(34), dp(38)));
+        row.addView(ctl("Previous", IconView.PREV, 0.92f, onPrev), new LinearLayout.LayoutParams(dp(34), dp(38)));
         miniToggleBtn = ctl("Play or pause", IconView.PAUSE, 1.0f, onToggle);
-        row.addView(miniToggleBtn, new LinearLayout.LayoutParams(dp(36), dp(38)));
-        row.addView(ctl("Next", IconView.NEXT, 0.95f, onNext), new LinearLayout.LayoutParams(dp(36), dp(38)));
-        row.addView(ctl("Stop", IconView.STOP, 0.85f, onStop), new LinearLayout.LayoutParams(dp(36), dp(38)));
+        row.addView(miniToggleBtn, new LinearLayout.LayoutParams(dp(34), dp(38)));
+        row.addView(ctl("Next", IconView.NEXT, 0.92f, onNext), new LinearLayout.LayoutParams(dp(34), dp(38)));
+        row.addView(ctl("Stop", IconView.STOP, 0.82f, onStop), new LinearLayout.LayoutParams(dp(34), dp(38)));
         mini.addView(row);
 
         miniProg = new ProgressLine(this);
@@ -1590,121 +1907,168 @@ public class MainActivity extends Activity {
         queueView.setClickable(true);
         queueView.setVisibility(View.GONE);
 
-        // ---- Header: Back | Queue/Lyrics pill | Sleep timer + countdown | Stop ----
+        // ---- Header: Back | Page Title | Sleep Badge + EQ + Sleep + Stop ----
         LinearLayout head = new LinearLayout(this);
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
-        head.setPadding(dp(4), dp(6), dp(8), dp(4));
-        head.addView(ctl("Close player", IconView.BACK, 1f, new View.OnClickListener() {
+        head.setPadding(dp(4), dp(4), dp(8), dp(2));
+        head.addView(ctl("Back", IconView.BACK, 1f, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                closeQueue();
+                if (playerPage != PAGE_NOW) setPlayerPage(PAGE_NOW);
+                else closeQueue();
             }
         }), new LinearLayout.LayoutParams(dp(44), dp(44)));
 
-        LinearLayout pill = new LinearLayout(this);
-        pill.setOrientation(LinearLayout.HORIZONTAL);
-        pill.setPadding(dp(3), dp(3), dp(3), dp(3));
-        GradientDrawable pBg = new GradientDrawable();
-        pBg.setColor(CARD);
-        pBg.setCornerRadius(dp(18));
-        pill.setBackground(pBg);
-
-        tabQueueBtn = tv(12, ACC, true);
-        tabQueueBtn.setText("Queue");
-        tabQueueBtn.setPadding(dp(14), dp(6), dp(14), dp(6));
-        tabQueueBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                playerLyricsTab = false;
-                syncPlayerTabPills();
-                qList.setSelection(Math.max(0, Player.index));
-            }
-        });
-        tabLyricsBtn = tv(12, DIM, true);
-        tabLyricsBtn.setText("Lyrics");
-        tabLyricsBtn.setPadding(dp(14), dp(6), dp(14), dp(6));
-        tabLyricsBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                playerLyricsTab = true;
-                syncPlayerTabPills();
-            }
-        });
-        pill.addView(tabQueueBtn);
-        pill.addView(tabLyricsBtn);
-        LinearLayout.LayoutParams pillLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        pillLp.leftMargin = dp(4);
-        head.addView(pill, pillLp);
-
-        head.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
+        pPageTitle = tv(13, DIM, true);
+        pPageTitle.setText("Now Playing");
+        pPageTitle.setPadding(dp(6), dp(8), dp(6), dp(8));
+        head.addView(pPageTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
 
         sleepBadgeTv = tv(11, ACC, true);
-        sleepBadgeTv.setPadding(dp(4), 0, dp(2), 0);
+        sleepBadgeTv.setPadding(dp(4), 0, dp(4), 0);
         sleepBadgeTv.setVisibility(View.GONE);
-        sleepBadgeTv.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                showSleepTimerDialog();
-            }
-        });
+        sleepBadgeTv.setOnClickListener(v -> showSleepTimerDialog());
         head.addView(sleepBadgeTv);
 
-        pSleepBtn = ctl("Sleep timer", IconView.SLEEP, 0.95f, new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                showSleepTimerDialog();
-            }
-        });
+        pEqBtn = ctl("Equalizer", IconView.EQ, 0.92f, v -> EqController.showDialog(MainActivity.this,
+                () -> syncActionStates(Player.cur())));
+        head.addView(pEqBtn, new LinearLayout.LayoutParams(dp(40), dp(40)));
+
+        pSleepBtn = ctl("Sleep timer", IconView.SLEEP, 0.92f, v -> showSleepTimerDialog());
         head.addView(pSleepBtn, new LinearLayout.LayoutParams(dp(40), dp(40)));
-        head.addView(ctl("Stop playback", IconView.STOP, 0.9f, onStop), new LinearLayout.LayoutParams(dp(40), dp(40)));
+        head.addView(ctl("Stop playback", IconView.STOP, 0.88f, onStop), new LinearLayout.LayoutParams(dp(40), dp(40)));
         queueView.addView(head);
 
-        // ---- Now playing header card ----
-        LinearLayout hero = new LinearLayout(this);
-        hero.setOrientation(LinearLayout.HORIZONTAL);
-        hero.setGravity(Gravity.CENTER_VERTICAL);
-        hero.setPadding(dp(16), dp(6), dp(16), dp(8));
-        pArt = new ImageView(this);
-        pArt.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        pArt.setBackgroundColor(0xFF2A2A2A);
-        hero.addView(pArt, new LinearLayout.LayoutParams(dp(64), dp(64)));
-
-        LinearLayout heroCol = new LinearLayout(this);
-        heroCol.setOrientation(LinearLayout.VERTICAL);
-        pTitle = tv(16, FG, true);
-        pSub = tv(13, DIM, false);
-        pLyricPreview = tv(12, ACC, false);
-        pLyricPreview.setPadding(0, dp(2), 0, 0);
-        pLyricPreview.setVisibility(View.GONE);
-        pLyricPreview.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                playerLyricsTab = true;
-                syncPlayerTabPills();
-            }
-        });
-        for (TextView t : new TextView[]{pTitle, pSub, pLyricPreview}) {
-            t.setSingleLine(true);
-            t.setEllipsize(TextUtils.TruncateAt.END);
-            heroCol.addView(t);
-        }
-        LinearLayout.LayoutParams hcl = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
-        hcl.leftMargin = dp(12);
-        hero.addView(heroCol, hcl);
-        queueView.addView(hero);
-
-        // ---- Middle body: Queue list <-> Full Lyrics view ----
+        // ---- Middle switchable body: PAGE_NOW / PAGE_QUEUE / PAGE_LYRICS ----
         playerBody = new FrameLayout(this);
 
-        LinearLayout qPane = new LinearLayout(this);
+        // 1) PAGE_NOW: Artwork -> Song Name -> Artist Name -> Album -> Actions Row
+        nowPane = new LinearLayout(this);
+        nowPane.setOrientation(LinearLayout.VERTICAL);
+        nowPane.setGravity(Gravity.CENTER_HORIZONTAL | Gravity.CENTER_VERTICAL);
+        nowPane.setPadding(dp(24), dp(4), dp(24), dp(6));
+
+        int screenW = getResources().getDisplayMetrics().widthPixels;
+        int screenH = getResources().getDisplayMetrics().heightPixels;
+        int artPx = Math.max(dp(185), Math.min(dp(340), Math.min(screenW - dp(56), Math.round(screenH * 0.39f))));
+
+        pArt = new ImageView(this);
+        pArt.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        pArt.setBackgroundColor(0xFF232323);
+        final float artRadius = dp(16);
+        pArt.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View v, Outline outline) {
+                outline.setRoundRect(0, 0, v.getWidth(), v.getHeight(), artRadius);
+            }
+        });
+        pArt.setClipToOutline(true);
+
+        final GestureDetector artGestures = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
+            @Override
+            public boolean onDown(MotionEvent e) {
+                return true;
+            }
+
+            @Override
+            public boolean onFling(MotionEvent e1, MotionEvent e2, float vx, float vy) {
+                if (e1 == null || e2 == null) return false;
+                float dx = e2.getX() - e1.getX();
+                float dy = e2.getY() - e1.getY();
+                if (Math.abs(dx) > Math.abs(dy) * 1.2f && Math.abs(dx) > dp(42)) {
+                    if (dx < 0) Player.next();
+                    else Player.prev();
+                    return true;
+                }
+                if (dy > Math.abs(dx) * 1.2f && dy > dp(56)) {
+                    closeQueue();
+                    return true;
+                }
+                return false;
+            }
+        });
+        pArt.setOnTouchListener(new View.OnTouchListener() {
+            @Override
+            public boolean onTouch(View v, MotionEvent event) {
+                return artGestures.onTouchEvent(event);
+            }
+        });
+        nowPane.addView(pArt, new LinearLayout.LayoutParams(artPx, artPx));
+
+        pTitle = tv(20, FG, true);
+        pTitle.setGravity(Gravity.CENTER_HORIZONTAL);
+        pTitle.setSingleLine(true);
+        pTitle.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tLp.topMargin = dp(16);
+        nowPane.addView(pTitle, tLp);
+
+        pArtist = tv(15, 0xFFBDBDBD, false);
+        pArtist.setGravity(Gravity.CENTER_HORIZONTAL);
+        pArtist.setSingleLine(true);
+        pArtist.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams aLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        aLp.topMargin = dp(3);
+        nowPane.addView(pArtist, aLp);
+
+        pAlbum = tv(13, 0xFF8A8A8A, false);
+        pAlbum.setGravity(Gravity.CENTER_HORIZONTAL);
+        pAlbum.setSingleLine(true);
+        pAlbum.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams alLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        alLp.topMargin = dp(2);
+        nowPane.addView(pAlbum, alLp);
+
+        pLyricPreview = tv(12, ACC, false);
+        pLyricPreview.setGravity(Gravity.CENTER_HORIZONTAL);
+        pLyricPreview.setSingleLine(true);
+        pLyricPreview.setEllipsize(TextUtils.TruncateAt.END);
+        pLyricPreview.setVisibility(View.GONE);
+        pLyricPreview.setOnClickListener(v -> setPlayerPage(PAGE_LYRICS));
+        LinearLayout.LayoutParams lpLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lpLp.topMargin = dp(8);
+        nowPane.addView(pLyricPreview, lpLp);
+
+        // Action Row: Favourite | Queue | Lyrics | Sleep Timer | Add to Playlist | Info
+        LinearLayout actRow = new LinearLayout(this);
+        actRow.setOrientation(LinearLayout.HORIZONTAL);
+        actRow.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams actRowLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        actRowLp.topMargin = dp(14);
+
+        pFavBtn = ctl("Favourite", IconView.HEART, 1.0f, v -> toggleCurrentFav());
+        pQueueBtn = ctl("Queue", IconView.QUEUE, 1.0f, v -> setPlayerPage(PAGE_QUEUE));
+        pLyricsBtn = ctl("Lyrics", IconView.LYRICS, 1.0f, v -> setPlayerPage(PAGE_LYRICS));
+        pActionSleepBtn = ctl("Sleep timer", IconView.SLEEP, 1.0f, v -> showSleepTimerDialog());
+        pAddPlBtn = ctl("Add to playlist", IconView.PLAYLIST_ADD, 1.0f, v -> {
+            Player.Track tr = Player.cur();
+            if (tr != null && tr.doc != null) showPlaylistPicker(Collections.singletonList(tr.doc));
+        });
+        pInfoBtn = ctl("Song info", IconView.INFO, 1.0f, v -> showCurrentTrackInfo());
+
+        for (IconView btn : new IconView[]{pFavBtn, pQueueBtn, pLyricsBtn, pActionSleepBtn, pAddPlBtn, pInfoBtn}) {
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, dp(44), 1);
+            actRow.addView(btn, blp);
+        }
+        nowPane.addView(actRow, actRowLp);
+        playerBody.addView(nowPane, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // 2) PAGE_QUEUE: qPane holds qSubHead + DragList + qUndoBar
+        qPane = new LinearLayout(this);
         qPane.setOrientation(LinearLayout.VERTICAL);
+        qPane.setVisibility(View.GONE);
         LinearLayout qSubHead = new LinearLayout(this);
         qSubHead.setOrientation(LinearLayout.HORIZONTAL);
         qSubHead.setGravity(Gravity.CENTER_VERTICAL);
-        qSubHead.setPadding(dp(16), dp(2), dp(12), dp(2));
+        qSubHead.setPadding(dp(16), dp(2), dp(12), dp(4));
         qCount = tv(12, DIM, false);
         qSubHead.addView(qCount, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        TextView openLyrFromQ = tv(12, ACC, false);
+        openLyrFromQ.setText("Lyrics");
+        openLyrFromQ.setPadding(dp(8), dp(6), dp(8), dp(6));
+        openLyrFromQ.setOnClickListener(v -> setPlayerPage(PAGE_LYRICS));
+        qSubHead.addView(openLyrFromQ);
         TextView savePlBtn = tv(12, ACC, false);
         savePlBtn.setText("Save playlist");
         savePlBtn.setPadding(dp(8), dp(6), dp(8), dp(6));
@@ -1722,12 +2086,7 @@ public class MainActivity extends Activity {
         TextView clearQBtn = tv(12, DIM, false);
         clearQBtn.setText("Clear next");
         clearQBtn.setPadding(dp(8), dp(6), dp(8), dp(6));
-        clearQBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                Player.clearUpcoming();
-            }
-        });
+        clearQBtn.setOnClickListener(v -> Player.clearUpcoming());
         qSubHead.addView(clearQBtn);
         qPane.addView(qSubHead);
 
@@ -1748,6 +2107,17 @@ public class MainActivity extends Activity {
                 qAdapter.notifyDataSetChanged();
             }
         });
+        qList.setSwipeCb(new DragList.SwipeCb() {
+            @Override
+            public boolean canSwipe(int pos) {
+                return Player.queue.size() > 1 && pos != Player.index;
+            }
+
+            @Override
+            public void onSwipeDismiss(int pos) {
+                removeQueueTrackWithUndo(pos);
+            }
+        });
         qList.setOnItemClickListener(new AdapterView.OnItemClickListener() {
             @Override
             public void onItemClick(AdapterView<?> p, View v, int pos, long id) {
@@ -1755,10 +2125,80 @@ public class MainActivity extends Activity {
             }
         });
         qPane.addView(qList, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+
+        qUndoBar = new LinearLayout(this);
+        qUndoBar.setOrientation(LinearLayout.HORIZONTAL);
+        qUndoBar.setGravity(Gravity.CENTER_VERTICAL);
+        qUndoBar.setPadding(dp(16), dp(8), dp(12), dp(8));
+        GradientDrawable uBg = new GradientDrawable();
+        uBg.setColor(0xFF263238);
+        uBg.setCornerRadius(dp(12));
+        qUndoBar.setBackground(uBg);
+        qUndoBar.setVisibility(View.GONE);
+        qUndoText = tv(13, FG, false);
+        qUndoText.setSingleLine(true);
+        qUndoText.setEllipsize(TextUtils.TruncateAt.END);
+        qUndoBar.addView(qUndoText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        TextView undoBtn = tv(13, ACC, true);
+        undoBtn.setText("UNDO");
+        undoBtn.setPadding(dp(12), dp(4), dp(8), dp(4));
+        undoBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (undoTrack != null && undoPos >= 0) {
+                    Player.insertAt(undoPos, undoTrack);
+                }
+                dismissQueueUndo(true);
+            }
+        });
+        qUndoBar.addView(undoBtn);
+        LinearLayout.LayoutParams uLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        uLp.setMargins(dp(16), dp(4), dp(16), dp(6));
+        qPane.addView(qUndoBar, uLp);
         playerBody.addView(qPane, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
+        // 3) PAGE_LYRICS: compact song header + full juni-font LyricsView
+        lyricsPane = new LinearLayout(this);
+        lyricsPane.setOrientation(LinearLayout.VERTICAL);
+        lyricsPane.setVisibility(View.GONE);
+
+        LinearLayout strip = new LinearLayout(this);
+        strip.setOrientation(LinearLayout.HORIZONTAL);
+        strip.setGravity(Gravity.CENTER_VERTICAL);
+        strip.setPadding(dp(18), dp(4), dp(10), dp(6));
+        pStripArt = new ImageView(this);
+        pStripArt.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        pStripArt.setBackgroundColor(0xFF2A2A2A);
+        final float stripRad = dp(8);
+        pStripArt.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View v, Outline outline) {
+                outline.setRoundRect(0, 0, v.getWidth(), v.getHeight(), stripRad);
+            }
+        });
+        pStripArt.setClipToOutline(true);
+        strip.addView(pStripArt, new LinearLayout.LayoutParams(dp(44), dp(44)));
+
+        LinearLayout stripCol = new LinearLayout(this);
+        stripCol.setOrientation(LinearLayout.VERTICAL);
+        pStripTitle = tv(15, FG, true);
+        pStripSub = tv(12, DIM, false);
+        for (TextView t : new TextView[]{pStripTitle, pStripSub}) {
+            t.setSingleLine(true);
+            t.setEllipsize(TextUtils.TruncateAt.END);
+            stripCol.addView(t);
+        }
+        LinearLayout.LayoutParams scl = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+        scl.leftMargin = dp(12);
+        strip.addView(stripCol, scl);
+
+        pStripFavBtn = ctl("Favourite", IconView.HEART, 0.9f, v -> toggleCurrentFav());
+        strip.addView(pStripFavBtn, new LinearLayout.LayoutParams(dp(38), dp(38)));
+        strip.addView(ctl("Queue", IconView.QUEUE, 0.9f, v -> setPlayerPage(PAGE_QUEUE)),
+                new LinearLayout.LayoutParams(dp(38), dp(38)));
+        lyricsPane.addView(strip);
+
         lyricsView = new LyricsView(this);
-        lyricsView.setVisibility(View.GONE);
         lyricsView.setSeekListener(new LyricsView.SeekListener() {
             @Override
             public void onSeekToLine(long timeMs) {
@@ -1766,7 +2206,9 @@ public class MainActivity extends Activity {
                 if (Player.paused) Player.resume();
             }
         });
-        playerBody.addView(lyricsView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        lyricsPane.addView(lyricsView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        playerBody.addView(lyricsPane, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
         queueView.addView(playerBody, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
 
         // ---- Bottom Deck: Scrubber -> Times -> Transport -> Player Volume Bar IN LAST ----
@@ -2011,7 +2453,7 @@ public class MainActivity extends Activity {
                 @Override
                 public void onClick(View v) {
                     if (mode == idx) {
-                        if (fPlaylistId > 0 || fArtist != null || fAlbum != null) {
+                        if (inPl() || fArtist != null || fAlbum != null) {
                             clearFilters();
                         } else {
                             list.smoothScrollToPosition(0);
@@ -2022,7 +2464,7 @@ public class MainActivity extends Activity {
                         fAlbum = null;
                         fAlbumName = null;
                     }
-                    if (fPlaylistId > 0 && idx != 3) {
+                    if (inPl() && idx != 3) {
                         fPlaylistId = -1;
                         fPlaylistName = null;
                     }
@@ -2053,6 +2495,7 @@ public class MainActivity extends Activity {
         selectBarHost.addView(selectCountTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         selectBarHost.addView(batchBtn("Play", v -> collectSelectedTracks(0)));
         selectBarHost.addView(batchBtn("Queue", v -> collectSelectedTracks(2)));
+        selectBarHost.addView(batchBtn("Fav", v -> collectSelectedTracks(5)));
         selectBarHost.addView(batchBtn("+ List", v -> collectSelectedTracks(3)));
         selectBarHost.addView(batchBtn("All", v -> selectAllVisible()));
         selectBarHost.addView(ctl("Cancel selection", IconView.CLOSE, 0.8f, v -> exitSelection()),
@@ -2130,11 +2573,13 @@ public class MainActivity extends Activity {
                     requestCreateM3u(fPlaylistName, fPlaylistId, null);
                     return;
                 }
+                final int sortMode = (mode == 3 && isFavPl()) ? 2 : mode;
                 new AlertDialog.Builder(MainActivity.this).setTitle("Sort by")
-                        .setSingleChoiceItems(SORT_NAMES[mode], sortIdx[mode], new DialogInterface.OnClickListener() {
+                        .setSingleChoiceItems(SORT_NAMES[sortMode], sortIdx[sortMode], new DialogInterface.OnClickListener() {
                             @Override
                             public void onClick(DialogInterface d, int which) {
-                                sortIdx[mode] = which;
+                                sortIdx[sortMode] = which;
+                                prefs.edit().putInt("sort" + sortMode, which).apply();
                                 d.dismiss();
                                 pendPos = 0;
                                 pendOff = 0;
@@ -2230,7 +2675,7 @@ public class MainActivity extends Activity {
             @Override
             public void onClick(View v) {
                 if (tree == null) pickFolder();
-                else if (mode == 3 && fPlaylistId <= 0) showCreatePlaylistDialog(null);
+                else if (mode == 3 && !inPl()) showCreatePlaylistDialog(null);
             }
         });
         body.addView(empty, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -2319,18 +2764,19 @@ public class MainActivity extends Activity {
             tabs[i].setPaintFlags(i == mode ? tabs[i].getPaintFlags() | Paint.UNDERLINE_TEXT_FLAG
                     : tabs[i].getPaintFlags() & ~Paint.UNDERLINE_TEXT_FLAG);
         }
-        plActionRow.setVisibility(mode == 3 && fPlaylistId <= 0 ? View.VISIBLE : View.GONE);
+        plActionRow.setVisibility(mode == 3 && !inPl() ? View.VISIBLE : View.GONE);
         updateInfo();
     }
 
     void updateInfo() {
-        boolean plRoot = mode == 3 && fPlaylistId <= 0;
-        boolean plDetail = mode == 3 && fPlaylistId > 0;
+        boolean plRoot = mode == 3 && !inPl();
+        boolean plDetail = mode == 3 && inPl();
         playTv.setVisibility(plRoot ? View.GONE : View.VISIBLE);
-        if (plDetail) {
+        if (plDetail && !isFavPl()) {
             sortTv.setText("Export .m3u");
         } else {
-            sortTv.setText("Sort: " + SORT_NAMES[mode][sortIdx[mode]] + " \u25BE");
+            int sm = (plDetail && isFavPl()) ? 2 : mode;
+            sortTv.setText("Sort: " + SORT_NAMES[sm][sortIdx[sm]] + " \u25BE");
         }
         if (fArtist != null || fAlbum != null || plDetail) {
             String t = "";
@@ -2351,6 +2797,8 @@ public class MainActivity extends Activity {
             empty.setText("Tap here (or the folder icon) to choose your music folder");
         } else if (plRoot) {
             empty.setText("No playlists yet.\nTap here to create one or long-press any album/song.");
+        } else if (plDetail && isFavPl()) {
+            empty.setText("No favourites yet.\nTap the heart on Now Playing or long-press any song.");
         } else if (plDetail) {
             empty.setText("This playlist is empty.\nLong-press songs or albums to add them here.");
         } else if (LibScanner.running() && n == 0) {
@@ -2469,21 +2917,31 @@ public class MainActivity extends Activity {
                 hd.r.setText(fmtTotal(c.getLong(3)));
                 ArtCache.load(hd.img, c.getString(4));
             } else if (m == 4) {
-                hd.r.setVisibility(View.GONE);
-                final long psRowId = c.getLong(9);
-                boolean canEdit = query.trim().isEmpty() && !selecting;
-                hd.rm.setVisibility(canEdit ? View.VISIBLE : View.GONE);
-                hd.drag.setVisibility(canEdit ? View.VISIBLE : View.GONE);
-                hd.rm.setOnClickListener(new View.OnClickListener() {
-                    @Override
-                    public void onClick(View b) {
-                        PlaylistStore.removeRow(db, fPlaylistId, psRowId);
-                        reload();
-                    }
-                });
-                hd.t1.setText(c.getString(1));
-                hd.t2.setText(c.getString(2) + " \u00B7 " + fmtDur(c.getLong(4)));
-                ArtCache.load(hd.img, c.getString(5));
+                if (isFavPl()) {
+                    hd.rm.setVisibility(View.GONE);
+                    hd.drag.setVisibility(View.GONE);
+                    hd.r.setVisibility(View.VISIBLE);
+                    hd.t1.setText(c.getString(1));
+                    hd.t2.setText(c.getString(2) + " \u00B7 " + c.getString(3));
+                    hd.r.setText(fmtDur(c.getLong(4)));
+                    ArtCache.load(hd.img, c.getString(5));
+                } else {
+                    hd.r.setVisibility(View.GONE);
+                    final long psRowId = c.getLong(9);
+                    boolean canEdit = query.trim().isEmpty() && !selecting;
+                    hd.rm.setVisibility(canEdit ? View.VISIBLE : View.GONE);
+                    hd.drag.setVisibility(canEdit ? View.VISIBLE : View.GONE);
+                    hd.rm.setOnClickListener(new View.OnClickListener() {
+                        @Override
+                        public void onClick(View b) {
+                            PlaylistStore.removeRow(db, fPlaylistId, psRowId);
+                            reload();
+                        }
+                    });
+                    hd.t1.setText(c.getString(1));
+                    hd.t2.setText(c.getString(2) + " \u00B7 " + fmtDur(c.getLong(4)));
+                    ArtCache.load(hd.img, c.getString(5));
+                }
             } else {
                 hd.rm.setVisibility(View.GONE);
                 hd.drag.setVisibility(View.GONE);
@@ -2552,7 +3010,7 @@ public class MainActivity extends Activity {
                     @Override
                     public void onClick(View b) {
                         Object t = b.getTag();
-                        if (t instanceof Integer) Player.remove((Integer) t);
+                        if (t instanceof Integer) removeQueueTrackWithUndo((Integer) t);
                     }
                 });
                 row.addView(hd.rm, new LinearLayout.LayoutParams(dp(36), dp(40)));
@@ -2563,6 +3021,8 @@ public class MainActivity extends Activity {
             } else {
                 hd = (QHolder) v.getTag();
             }
+            v.setTranslationX(0f);
+            v.setAlpha(1f);
             Player.Track t = p < Player.queue.size() ? Player.queue.get(p) : null;
             if (t == null) return v;
             boolean now = p == Player.index;

@@ -283,6 +283,7 @@ public final class PlayerService extends Service {
                 if (mp != p) return;
                 prepared = true;
                 errStreak = 0;
+                EqController.attach(PlayerService.this, p.getAudioSessionId());
                 if (pendingSeekMs > 0) {
                     try {
                         p.seekTo(Math.min(pendingSeekMs, Math.max(0, p.getDuration() - 500)));
@@ -407,6 +408,7 @@ public final class PlayerService extends Service {
     }
 
     private void releasePlayer() {
+        EqController.release();
         MediaPlayer m = mp;
         mp = null;
         prepared = false;

@@ -66,7 +66,20 @@ jobs:
       # caching only: Gradle itself was installed above
       - uses: gradle/actions/setup-gradle@v5
       - name: Build
-        run: gradle --version && gradle assembleRelease --no-daemon --stacktrace
+        run: |
+          gradle --version
+          for attempt in 1 2 3; do
+            if gradle assembleRelease --no-daemon --stacktrace --max-workers=2 \
+              -Dorg.gradle.internal.http.connectionTimeout=60000 \
+              -Dorg.gradle.internal.http.socketTimeout=60000; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            echo "Gradle build attempt $attempt failed, retrying in 20s..."
+            sleep 20
+          done
       - uses: actions/upload-artifact@v6
         with:
           name: mus-apk

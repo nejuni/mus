@@ -17,7 +17,8 @@ final class IconView extends View {
     static final int ICON = 0xFFBDBDBD;
     static final int FOLDER = 0, PREV = 1, NEXT = 2, STOP = 3, BACK = 4, CLOSE = 5, DRAG = 6,
             PLAY = 7, PAUSE = 8, SHUFFLE = 9, REPEAT = 10, REPEAT_ONE = 11,
-            LYRICS = 12, SLEEP = 13, VOL_LOW = 14, VOL_HIGH = 15, QUEUE = 16, PLUS = 17, CHECK = 18;
+            LYRICS = 12, SLEEP = 13, VOL_LOW = 14, VOL_HIGH = 15, QUEUE = 16, PLUS = 17, CHECK = 18,
+            HEART = 19, HEART_FILLED = 20, INFO = 21, PLAYLIST_ADD = 22, EQ = 23;
 
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint fillP = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -258,6 +259,51 @@ final class IconView extends View {
                 a.moveTo(ox + 5.5f * u, oy + 12.5f * u);
                 a.lineTo(ox + 10 * u, oy + 17 * u);
                 a.lineTo(ox + 18.5f * u, oy + 7.5f * u);
+                cv.drawPath(a, p);
+                break;
+            case HEART:
+            case HEART_FILLED:
+                a.moveTo(ox + 12 * u, oy + 19.6f * u);
+                a.cubicTo(ox + 5.5f * u, oy + 14.8f * u, ox + 3.5f * u, oy + 11.2f * u, ox + 3.5f * u, oy + 8.3f * u);
+                a.cubicTo(ox + 3.5f * u, oy + 5.6f * u, ox + 5.6f * u, oy + 4 * u, ox + 8.2f * u, oy + 4 * u);
+                a.cubicTo(ox + 10.1f * u, oy + 4 * u, ox + 11.3f * u, oy + 5.1f * u, ox + 12 * u, oy + 6.4f * u);
+                a.cubicTo(ox + 12.7f * u, oy + 5.1f * u, ox + 13.9f * u, oy + 4 * u, ox + 15.8f * u, oy + 4 * u);
+                a.cubicTo(ox + 18.4f * u, oy + 4 * u, ox + 20.5f * u, oy + 5.6f * u, ox + 20.5f * u, oy + 8.3f * u);
+                a.cubicTo(ox + 20.5f * u, oy + 11.2f * u, ox + 18.5f * u, oy + 14.8f * u, ox + 12 * u, oy + 19.6f * u);
+                a.close();
+                if (type == HEART_FILLED) {
+                    cv.drawPath(a, fillP);
+                } else {
+                    cv.drawPath(a, p);
+                }
+                break;
+            case INFO:
+                cv.drawCircle(ox + 12 * u, oy + 12 * u, 8.5f * u, p);
+                cv.drawCircle(ox + 12 * u, oy + 8.3f * u, 1.0f * u, fillP);
+                a.moveTo(ox + 12 * u, oy + 11.3f * u);
+                a.lineTo(ox + 12 * u, oy + 16.5f * u);
+                cv.drawPath(a, p);
+                break;
+            case PLAYLIST_ADD:
+                a.moveTo(ox + 4.5f * u, oy + 7.5f * u);
+                a.lineTo(ox + 15.5f * u, oy + 7.5f * u);
+                a.moveTo(ox + 4.5f * u, oy + 12 * u);
+                a.lineTo(ox + 15.5f * u, oy + 12 * u);
+                a.moveTo(ox + 4.5f * u, oy + 16.5f * u);
+                a.lineTo(ox + 11.5f * u, oy + 16.5f * u);
+                a.moveTo(ox + 17 * u, oy + 13.5f * u);
+                a.lineTo(ox + 17 * u, oy + 19.5f * u);
+                a.moveTo(ox + 14 * u, oy + 16.5f * u);
+                a.lineTo(ox + 20 * u, oy + 16.5f * u);
+                cv.drawPath(a, p);
+                break;
+            case EQ:
+                a.moveTo(ox + 6 * u, oy + 18 * u);
+                a.lineTo(ox + 6 * u, oy + 10 * u);
+                a.moveTo(ox + 12 * u, oy + 18 * u);
+                a.lineTo(ox + 12 * u, oy + 5.5f * u);
+                a.moveTo(ox + 18 * u, oy + 18 * u);
+                a.lineTo(ox + 18 * u, oy + 12.5f * u);
                 cv.drawPath(a, p);
                 break;
             case BACK:

@@ -39,6 +39,51 @@ final class Lyrics {
             "^\\[(ar|al|ti|length|re|ve|by|offset|kana|la)\\s*:[^]]*]$", Pattern.CASE_INSENSITIVE);
     private static final Pattern OFFSET_LINE = Pattern.compile(
             "^\\[offset\\s*:\\s*([+-]?\\d+)\\s*]$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern HTML_HEX = Pattern.compile("&#x([0-9a-fA-F]+);");
+    private static final Pattern HTML_DEC = Pattern.compile("&#(\\d+);");
+
+    private static final float RISE_MS = 700f;
+    private static final float RISE_MIN_MS = 250f;
+    private static final float LIFT_QUICK_MS = 150f;
+    private static final float LIFT_HELD_MS = 900f;
+    private static final float LIFT_FLOOR = 0.25f;
+
+    private static final int GROW_MAX_CHARS = 7;
+    private static final long GROW_MIN_SOLO_MS = 1_100L;
+    private static final long GROW_MIN_SHORT_MS = 1_360L;
+    private static final long GROW_SHORT_STEP_MS = 140L;
+    private static final long GROW_MIN_FOUR_MS = 1_050L;
+    private static final long GROW_MIN_LONG_MS = 900L;
+    private static final long GROW_MS_PER_CHAR = 200L;
+    private static final int GROW_DECAY_LONG_CHARS = 5;
+    private static final float GROW_DECAY_QUICK_MS = 1_200f;
+    private static final float GROW_DECAY_QUICK_FLOOR_MS = 800f;
+    private static final float GROW_DECAY_LONG = 0.4f;
+    private static final float GROW_DECAY_QUICK = 0.3f;
+    private static final float GROW_DECAY_QUICK_TINY = 0.1f;
+    private static final float GROW_DECAY_MAX = 0.7f;
+    private static final float GROW_STAGGER = 0.09f;
+    private static final float GROW_SPAN = 1.5f;
+    private static final float GROW_IN = 0.25f;
+    private static final float GROW_HOLD = 0.30f;
+    private static final float GROW_OUT = 0.75f;
+    private static final float GROW_REST = 1f;
+    private static final float GROW_RAMP_MIN_MS = 400f;
+    private static final float GROW_RAMP_MAX_MS = 3_000f;
+    private static final float GROW_BASE_SHORT = 0.05f;
+    private static final float GROW_BASE_LONG = 0.04f;
+    private static final float GROW_SCALE_RANGE = 0.08f;
+    private static final float GROW_SCALE_CEILING = 0.1f;
+    private static final float GROW_SCALE_TRIM = 0.98f;
+    private static final float GROW_SHIFT_EM = 25f / 34f;
+    private static final float GROW_BLOOM_FLOOR = 0.35f;
+    private static final float GROW_BLOOM_RANGE = 0.45f;
+    private static final float GROW_BLOOM_PACE_MS = 1_500f;
+    private static final float GROW_BLOOM_PACE_MAX = 1.1f;
+    private static final float GROW_BLOOM_SHORT = 0.85f;
+    private static final float GROW_BLOOM_LONG = 1.1f;
+    private static final float GROW_LIFT_PACE_MS = 2_000f;
+    private static final float GROW_LIFT_FLOOR = 0.3f;
 
     private static final byte[] ID3_MAGIC = "ID3".getBytes(StandardCharsets.US_ASCII);
     private static final byte[] FLAC_MAGIC = "fLaC".getBytes(StandardCharsets.US_ASCII);
@@ -54,15 +99,168 @@ final class Lyrics {
 
     private static final LruCache<String, Result> CACHE = new LruCache<>(8);
 
+    static final class Syllable {
+        final long startMs, endMs;
+        final int startChar, endChar;
+
+        Syllable(long startMs, long endMs, int startChar, int endChar) {
+            this.startMs = startMs;
+            this.endMs = endMs;
+            this.startChar = startChar;
+            this.endChar = endChar;
+        }
+
+        static List<Syllable> normalized(List<Syllable> parts, int length) {
+            if (parts == null || parts.isEmpty()) return Collections.emptyList();
+            ArrayList<Syllable> usable = new ArrayList<>();
+            for (Syllable s : parts) {
+                if (s.endChar > s.startChar && s.startChar < length) usable.add(s);
+            }
+            if (usable.size() < 2) return Collections.emptyList();
+            Collections.sort(usable, new Comparator<Syllable>() {
+                @Override
+                public int compare(Syllable a, Syllable b) {
+                    return Integer.compare(a.startChar, b.startChar);
+                }
+            });
+            ArrayList<Syllable> out = new ArrayList<>(usable.size());
+            for (int i = 0; i < usable.size(); i++) {
+                Syllable p = usable.get(i);
+                int startC = i == 0 ? 0 : p.startChar;
+                int endC = (i + 1 < usable.size()) ? usable.get(i + 1).startChar : length;
+                if (endC > startC) {
+                    out.add(new Syllable(p.startMs, Math.max(p.startMs, p.endMs), startC, endC));
+                }
+            }
+            return out.size() < 2 ? Collections.emptyList() : out;
+        }
+    }
+
     static final class Word {
         final long startMs;
         final long endMs;
         final String text;
+        final List<Syllable> syllables;
 
         Word(long startMs, long endMs, String text) {
+            this(startMs, endMs, text, Collections.<Syllable>emptyList());
+        }
+
+        Word(long startMs, long endMs, String text, List<Syllable> syllables) {
             this.startMs = startMs;
             this.endMs = endMs;
             this.text = text;
+            this.syllables = syllables == null ? Collections.<Syllable>emptyList() : syllables;
+        }
+
+        float charsSungAt(long positionMs) {
+            if (positionMs <= startMs) return 0f;
+            if (positionMs >= endMs) return text.length();
+            if (syllables.isEmpty()) {
+                long span = Math.max(1L, endMs - startMs);
+                return (positionMs - startMs) / (float) span * text.length();
+            }
+            for (int i = 0; i < syllables.size(); i++) {
+                Syllable s = syllables.get(i);
+                if (positionMs < s.startMs) return s.startChar;
+                if (positionMs < s.endMs) {
+                    long span = Math.max(1L, s.endMs - s.startMs);
+                    float through = (positionMs - s.startMs) / (float) span;
+                    return s.startChar + through * (s.endChar - s.startChar);
+                }
+            }
+            return text.length();
+        }
+
+        boolean canGrow() {
+            int len = text.length();
+            if (len == 0 || len > GROW_MAX_CHARS) return false;
+            for (int i = 0; i < len; i++) {
+                char ch = text.charAt(i);
+                if (ch == '-' || isBlockScript(ch) || isJoinedScript(ch)) return false;
+            }
+            long held = endMs - startMs;
+            if (len == 1) return held >= GROW_MIN_SOLO_MS;
+            if (len <= 3) return held >= GROW_MIN_SHORT_MS + (len - 2) * GROW_SHORT_STEP_MS;
+            if (len == 4) return held >= GROW_MIN_FOUR_MS;
+            return held >= GROW_MIN_LONG_MS && held >= len * GROW_MS_PER_CHAR;
+        }
+    }
+
+    static final class CharGrowth {
+        float scale = 1f;
+        float shift;
+        float rise;
+        float bloom;
+    }
+
+    static final class GrowingWord {
+        final int index;
+        final long startMs, endMs, restsAtMs;
+        private final int chars;
+        private final float[] scalePeak, shiftPeak, risePeak, bloomPeak;
+
+        GrowingWord(int index, Word word) {
+            this.index = index;
+            this.startMs = word.startMs;
+            this.endMs = word.endMs;
+            this.chars = word.text.length();
+            scalePeak = new float[chars];
+            shiftPeak = new float[chars];
+            risePeak = new float[chars];
+            bloomPeak = new float[chars];
+
+            float held = Math.max(1L, endMs - startMs);
+            float e0 = Math.max(0f, Math.min(1f, (held - GROW_RAMP_MIN_MS) / (GROW_RAMP_MAX_MS - GROW_RAMP_MIN_MS)));
+            float earned = e0 * e0 * e0;
+            float decay = decayRate(chars, held);
+            float bloomPace = Math.min(GROW_BLOOM_PACE_MAX, held / GROW_BLOOM_PACE_MS);
+            float bloomSpread = chars <= 3 ? GROW_BLOOM_SHORT : (chars >= 6 ? GROW_BLOOM_LONG : 1f);
+            float base = chars <= 3 ? GROW_BASE_SHORT : GROW_BASE_LONG;
+            float liftPace = Math.max(GROW_LIFT_FLOOR, Math.min(1f, held / GROW_LIFT_PACE_MS));
+
+            for (int i = 0; i < chars; i++) {
+                float place = chars > 1 ? i / (float) (chars - 1) : 0f;
+                float reach = earned * (1f - place * decay);
+                float sc = 1f + base + reach * GROW_SCALE_RANGE;
+                scalePeak[i] = sc * GROW_SCALE_TRIM;
+                bloomPeak[i] = (GROW_BLOOM_FLOOR + reach * GROW_BLOOM_RANGE) * bloomPace * bloomSpread;
+                risePeak[i] = ((sc - 1f) / GROW_SCALE_CEILING) * liftPace;
+                float centre = (i + 0.5f) / chars;
+                shiftPeak[i] = (centre - 0.5f) * 2f * (sc - 1f) * GROW_SHIFT_EM * GROW_SCALE_TRIM;
+            }
+            float last = Math.max(0, chars - 1) * GROW_STAGGER + GROW_SPAN;
+            restsAtMs = startMs + (long) (held * last);
+        }
+
+        void sampleInto(int charIndex, long positionMs, CharGrowth into) {
+            float span = Math.max(1L, endMs - startMs);
+            float elapsed = positionMs - startMs - charIndex * span * GROW_STAGGER;
+            float phase = Math.max(0f, Math.min(1f, elapsed / (span * GROW_SPAN)));
+            float peakScale = scalePeak[charIndex];
+            if (phase < GROW_IN) {
+                float t = smooth(phase / GROW_IN);
+                into.scale = 1f + (peakScale - 1f) * t;
+                into.shift = shiftPeak[charIndex] * t;
+                into.rise = risePeak[charIndex] * t;
+                into.bloom = bloomPeak[charIndex] * t;
+            } else if (phase < GROW_HOLD) {
+                into.scale = peakScale;
+                into.shift = shiftPeak[charIndex];
+                into.rise = risePeak[charIndex];
+                into.bloom = bloomPeak[charIndex];
+            } else if (phase < GROW_OUT) {
+                float t = smooth((phase - GROW_HOLD) / (GROW_OUT - GROW_HOLD));
+                into.scale = peakScale + (1f - peakScale) * t;
+                into.shift = shiftPeak[charIndex] * (1f - t);
+                into.rise = risePeak[charIndex] + (GROW_REST - risePeak[charIndex]) * t;
+                into.bloom = bloomPeak[charIndex] * (1f - t);
+            } else {
+                into.scale = 1f;
+                into.shift = 0f;
+                into.rise = GROW_REST;
+                into.bloom = 0f;
+            }
         }
     }
 
@@ -71,18 +269,171 @@ final class Lyrics {
         final long endMs;
         final String text;
         final List<Word> words;
+        final Line background;
         final boolean isGap;
         final boolean rightAligned;
         final boolean rtl;
 
+        private int[][] wordSpansCache;
+        private int[][] sweepSpansCache;
+        private List<GrowingWord> growingCache;
+        private long animFrom = Long.MIN_VALUE;
+        private long animUntil = Long.MIN_VALUE;
+
         Line(long timeMs, long endMs, String text, List<Word> words, boolean rightAligned) {
+            this(timeMs, endMs, text, words, rightAligned, null);
+        }
+
+        Line(long timeMs, long endMs, String text, List<Word> words, boolean rightAligned, Line background) {
             this.timeMs = timeMs;
             this.endMs = endMs;
             this.text = text;
-            this.words = words;
+            this.words = words == null ? Collections.<Word>emptyList() : words;
             this.isGap = text.trim().isEmpty();
             this.rightAligned = rightAligned;
             this.rtl = detectRtl(text);
+            this.background = background;
+        }
+
+        long effectiveEndMs() {
+            long lead = words.isEmpty() ? endMs : words.get(words.size() - 1).endMs;
+            lead = Math.max(lead, endMs);
+            if (background != null) {
+                return Math.max(lead, background.effectiveEndMs());
+            }
+            return lead;
+        }
+
+        int[][] wordSpans() {
+            if (wordSpansCache != null) return wordSpansCache;
+            int[][] spans = new int[words.size()][2];
+            int offset = 0;
+            for (int i = 0; i < words.size(); i++) {
+                Word w = words.get(i);
+                int idx = text.indexOf(w.text, offset);
+                int start = idx >= 0 ? idx : offset;
+                int end = Math.min(text.length(), start + w.text.length());
+                spans[i][0] = start;
+                spans[i][1] = end;
+                offset = end;
+            }
+            wordSpansCache = spans;
+            return spans;
+        }
+
+        int[][] sweepSpans() {
+            if (sweepSpansCache != null) return sweepSpansCache;
+            int[][] ws = wordSpans();
+            ArrayList<int[]> out = new ArrayList<>();
+            for (int i = 0; i < words.size(); i++) {
+                Word w = words.get(i);
+                int s = ws[i][0];
+                if (w.syllables.isEmpty()) {
+                    out.add(ws[i]);
+                } else {
+                    for (Syllable syl : w.syllables) {
+                        out.add(new int[]{
+                                Math.min(text.length(), s + syl.startChar),
+                                Math.min(text.length(), s + syl.endChar)
+                        });
+                    }
+                }
+            }
+            sweepSpansCache = out.toArray(new int[0][]);
+            return sweepSpansCache;
+        }
+
+        List<GrowingWord> growingWords() {
+            if (growingCache != null) return growingCache;
+            ArrayList<GrowingWord> list = new ArrayList<>();
+            for (int i = 0; i < words.size(); i++) {
+                Word w = words.get(i);
+                if (w.canGrow()) list.add(new GrowingWord(i, w));
+            }
+            growingCache = list.isEmpty() ? Collections.<GrowingWord>emptyList() : list;
+            return growingCache;
+        }
+
+        GrowingWord growingAt(int wordIdx) {
+            List<GrowingWord> gw = growingWords();
+            for (int i = 0; i < gw.size(); i++) {
+                GrowingWord g = gw.get(i);
+                if (g.index == wordIdx) return g;
+            }
+            return null;
+        }
+
+        boolean isGrowing(long positionMs) {
+            List<GrowingWord> gw = growingWords();
+            for (int i = 0; i < gw.size(); i++) {
+                GrowingWord g = gw.get(i);
+                if (positionMs >= g.startMs && positionMs <= g.restsAtMs) return true;
+            }
+            return false;
+        }
+
+        boolean isLifted(long positionMs) {
+            if (words.isEmpty()) return false;
+            if (positionMs <= words.get(0).startMs) return false;
+            return positionMs < words.get(words.size() - 1).endMs + (long) RISE_MS || isGrowing(positionMs);
+        }
+
+        long animatesFromMs() {
+            if (animFrom == Long.MIN_VALUE) {
+                animFrom = words.isEmpty() ? timeMs : Math.min(timeMs, words.get(0).startMs);
+            }
+            return animFrom;
+        }
+
+        long animatesUntilMs() {
+            if (animUntil == Long.MIN_VALUE) {
+                long settled = words.isEmpty() ? endMs : words.get(words.size() - 1).endMs + (long) RISE_MS;
+                long grown = Long.MIN_VALUE;
+                List<GrowingWord> gw = growingWords();
+                for (int i = 0; i < gw.size(); i++) {
+                    grown = Math.max(grown, gw.get(i).restsAtMs);
+                }
+                animUntil = Math.max(endMs, Math.max(settled, grown));
+            }
+            return animUntil;
+        }
+
+        float wordLift(int index, long positionMs) {
+            if (index < 0 || index >= words.size()) return 0f;
+            Word w = words.get(index);
+            float riseMs = Math.max(RISE_MIN_MS, Math.min(RISE_MS, (float) (w.endMs - w.startMs)));
+            float rising = Math.max(0f, Math.min(1f, (positionMs - w.startMs) / riseMs));
+            float falling = Math.max(0f, Math.min(1f, 1f - (positionMs - w.endMs) / RISE_MS));
+            return liftHeight(w) * smooth(Math.min(rising, falling));
+        }
+
+        float wordFall(int index, long positionMs) {
+            if (index < 0 || index >= words.size()) return 0f;
+            Word w = words.get(index);
+            float falling = Math.max(0f, Math.min(1f, 1f - (positionMs - w.endMs) / RISE_MS));
+            return liftHeight(w) * smooth(falling);
+        }
+
+        float revealedChars(long positionMs) {
+            if (words.isEmpty()) return positionMs >= timeMs ? text.length() : 0f;
+            int[][] spans = wordSpans();
+            for (int i = 0; i < words.size(); i++) {
+                Word word = words.get(i);
+                int start = spans[i][0];
+                int end = spans[i][1];
+                if (positionMs < word.startMs) return start;
+                if (positionMs < word.endMs) return start + word.charsSungAt(positionMs);
+                if (i + 1 < words.size()) {
+                    Word next = words.get(i + 1);
+                    if (positionMs < next.startMs) {
+                        int gapStart = spans[i + 1][0];
+                        long pause = Math.max(1L, next.startMs - word.endMs);
+                        float through = (positionMs - word.endMs) / (float) pause;
+                        return end + through * Math.max(0, gapStart - end);
+                    }
+                }
+            }
+            return text.length();
         }
     }
 
@@ -95,6 +446,13 @@ final class Lyrics {
             this.lines = lines;
             this.synced = synced;
             this.wordSynced = wordSynced;
+        }
+
+        String label() {
+            if (lines.isEmpty()) return "None";
+            if (wordSynced) return "Word / syllable-synced";
+            if (synced) return "Line-synced";
+            return "Plain (unsynced)";
         }
 
         static final Result EMPTY = new Result(Collections.<Line>emptyList(), false, false);
@@ -155,7 +513,7 @@ final class Lyrics {
         if (raw == null || raw.trim().isEmpty()) return Result.EMPTY;
         long offsetMs = 0L;
         String[] rows = raw.replace("\r\n", "\n").replace('\r', '\n').split("\n");
-        ArrayList<Line> timed = new ArrayList<>();
+        ArrayList<ParsedRow> parsedRows = new ArrayList<>();
         boolean anyWords = false;
 
         for (String row : rows) {
@@ -173,12 +531,11 @@ final class Lyrics {
             }
             if (METADATA_LINE.matcher(trimmed).matches()) continue;
 
-            // A single LRC line can carry multiple repeating timestamps like [00:12.00][01:05.00]chorus
             Matcher m = LINE_STAMP.matcher(trimmed);
             ArrayList<Long> stamps = new ArrayList<>();
             int lastEnd = -1;
             while (m.find()) {
-                if (stamps.isEmpty() && m.start() > 0) break; // require stamps at line start
+                if (stamps.isEmpty() && m.start() > 0) break;
                 if (!stamps.isEmpty() && m.start() != lastEnd) break;
                 stamps.add(parseStamp(m.group(1), m.group(2), m.group(3)));
                 lastEnd = m.end();
@@ -198,31 +555,57 @@ final class Lyrics {
                 cleanedBody = cleanedBody.substring(3).trim();
             }
 
-            List<Word> words = parseWordRuns(cleanedBody, offsetMs);
-            if (!words.isEmpty()) anyWords = true;
-            String plainLine = WORD_STAMP.matcher(cleanedBody).replaceAll("").trim();
-
             for (long st : stamps) {
-                long adjusted = Math.max(0L, st + offsetMs);
-                long endMs = words.isEmpty() ? 0L : words.get(words.size() - 1).endMs;
-                timed.add(new Line(adjusted, endMs, plainLine, words, right));
+                parsedRows.add(new ParsedRow(Math.max(0L, st + offsetMs), cleanedBody, right));
             }
         }
 
-        if (!timed.isEmpty()) {
-            Collections.sort(timed, new Comparator<Line>() {
+        if (!parsedRows.isEmpty()) {
+            Collections.sort(parsedRows, new Comparator<ParsedRow>() {
                 @Override
-                public int compare(Line a, Line b) {
+                public int compare(ParsedRow a, ParsedRow b) {
                     return Long.compare(a.timeMs, b.timeMs);
                 }
             });
+
+            ArrayList<Line> timed = new ArrayList<>(parsedRows.size());
+            for (int i = 0; i < parsedRows.size(); i++) {
+                ParsedRow r = parsedRows.get(i);
+                long nextTime = (i + 1 < parsedRows.size()) ? parsedRows.get(i + 1).timeMs : (r.timeMs + 5_000L);
+                List<Word> words = parseWordRuns(r.body, offsetMs, nextTime);
+                if (!words.isEmpty()) {
+                    anyWords = true;
+                    StringBuilder joined = new StringBuilder();
+                    for (int w = 0; w < words.size(); w++) {
+                        if (w > 0) joined.append(' ');
+                        joined.append(words.get(w).text);
+                    }
+                    long startT = Math.min(r.timeMs, words.get(0).startMs);
+                    long endT = words.get(words.size() - 1).endMs;
+                    timed.add(splitTrailingBracket(new Line(startT, endT, joined.toString(), words, r.rightAligned)));
+                } else {
+                    String plainLine = decodeEntities(WORD_STAMP.matcher(r.body).replaceAll("").trim());
+                    timed.add(splitTrailingBracket(new Line(r.timeMs, 0L, plainLine, Collections.<Word>emptyList(), r.rightAligned)));
+                }
+            }
+
             boolean hasNonGap = false;
-            ArrayList<Line> filtered = new ArrayList<>(timed.size() + 1);
+            ArrayList<Line> filtered = new ArrayList<>(timed.size() + 4);
             for (int i = 0; i < timed.size(); i++) {
                 Line cur = timed.get(i);
                 if (!cur.isGap) {
                     hasNonGap = true;
                     filtered.add(cur);
+                    // Insert instrumental break gap when word-synced line finishes early
+                    if (!cur.words.isEmpty() && i + 1 < timed.size()) {
+                        Line next = timed.get(i + 1);
+                        if (!next.isGap) {
+                            long effEnd = cur.effectiveEndMs();
+                            if (next.timeMs - effEnd >= MIN_GAP_MS) {
+                                filtered.add(new Line(effEnd, next.timeMs, "", Collections.<Word>emptyList(), false));
+                            }
+                        }
+                    }
                 } else {
                     Line next = i + 1 < timed.size() ? timed.get(i + 1) : null;
                     if (next == null || next.timeMs - cur.timeMs >= MIN_GAP_MS) {
@@ -235,7 +618,6 @@ final class Lyrics {
                 if (!first.isGap && first.timeMs >= MIN_GAP_MS) {
                     filtered.add(0, new Line(0L, first.timeMs, "", Collections.<Word>emptyList(), false));
                 }
-                // Fill endMs from next line when missing
                 ArrayList<Line> finalized = new ArrayList<>(filtered.size());
                 for (int i = 0; i < filtered.size(); i++) {
                     Line cur = filtered.get(i);
@@ -243,7 +625,7 @@ final class Lyrics {
                     if (endMs <= cur.timeMs) {
                         endMs = (i + 1 < filtered.size()) ? filtered.get(i + 1).timeMs : cur.timeMs + 5_000L;
                     }
-                    finalized.add(new Line(cur.timeMs, endMs, cur.text, cur.words, cur.rightAligned));
+                    finalized.add(new Line(cur.timeMs, endMs, cur.text, cur.words, cur.rightAligned, cur.background));
                 }
                 return new Result(finalized, true, anyWords);
             }
@@ -255,13 +637,25 @@ final class Lyrics {
             String t = row.trim();
             if (!t.isEmpty() && t.charAt(0) == '\uFEFF') t = t.substring(1).trim();
             if (t.isEmpty() || METADATA_LINE.matcher(t).matches()) continue;
-            plain.add(new Line(0L, 0L, t, Collections.<Word>emptyList(), false));
+            plain.add(new Line(0L, 0L, decodeEntities(t), Collections.<Word>emptyList(), false));
             if (plain.size() >= MAX_PLAIN_LINES) break;
         }
         return plain.isEmpty() ? Result.EMPTY : new Result(plain, false, false);
     }
 
-    private static List<Word> parseWordRuns(String text, long offsetMs) {
+    private static final class ParsedRow {
+        final long timeMs;
+        final String body;
+        final boolean rightAligned;
+
+        ParsedRow(long timeMs, String body, boolean rightAligned) {
+            this.timeMs = timeMs;
+            this.body = body;
+            this.rightAligned = rightAligned;
+        }
+    }
+
+    private static List<Word> parseWordRuns(String text, long offsetMs, long lineEndFallback) {
         Matcher m = WORD_STAMP.matcher(text);
         ArrayList<Long> starts = new ArrayList<>();
         ArrayList<Integer> txtStarts = new ArrayList<>();
@@ -272,16 +666,201 @@ final class Lyrics {
             txtStarts.add(m.end());
         }
         if (starts.size() < 2) return Collections.emptyList();
-        ArrayList<Word> out = new ArrayList<>(starts.size());
+
+        long lineEnd = Math.max(starts.get(starts.size() - 1) + 500L, lineEndFallback);
+        boolean anyWhitespace = false;
+        ArrayList<Long> rStarts = new ArrayList<>(starts.size());
+        ArrayList<Long> rEnds = new ArrayList<>(starts.size());
+        ArrayList<String> rTexts = new ArrayList<>(starts.size());
         for (int i = 0; i < starts.size(); i++) {
             int s = txtStarts.get(i);
             int e = (i + 1 < starts.size()) ? matchStarts.get(i + 1) : text.length();
-            String seg = text.substring(s, e);
+            String seg = decodeEntities(text.substring(s, e));
             long wStart = starts.get(i);
-            long wEnd = (i + 1 < starts.size()) ? starts.get(i + 1) : (wStart + 500L);
-            if (!seg.isEmpty()) out.add(new Word(wStart, Math.max(wStart + 50L, wEnd), seg));
+            long wEnd = (i + 1 < starts.size()) ? starts.get(i + 1) : lineEnd;
+            if (!seg.isEmpty()) {
+                for (int k = 0; k < seg.length(); k++) {
+                    if (Character.isWhitespace(seg.charAt(k))) {
+                        anyWhitespace = true;
+                        break;
+                    }
+                }
+            }
+            rStarts.add(wStart);
+            rEnds.add(Math.max(wStart, wEnd));
+            rTexts.add(seg);
         }
-        return out;
+
+        ArrayList<Word> words = new ArrayList<>();
+        StringBuilder cur = new StringBuilder();
+        ArrayList<Syllable> parts = new ArrayList<>();
+        long wStart = 0L, wEnd = 0L;
+
+        for (int i = 0; i < rTexts.size(); i++) {
+            String raw = rTexts.get(i);
+            String content = raw.trim();
+            if (content.isEmpty()) {
+                flushWord(words, cur, parts, wStart, wEnd);
+                continue;
+            }
+            boolean joins = anyWhitespace && cur.length() > 0 && !Character.isWhitespace(raw.charAt(0))
+                    && !isUnspacedScript(cur.charAt(cur.length() - 1)) && !isUnspacedScript(content.charAt(0));
+            if (!joins) flushWord(words, cur, parts, wStart, wEnd);
+            if (cur.length() == 0) {
+                wStart = rStarts.get(i);
+                wEnd = wStart;
+            }
+            int from = cur.length();
+            cur.append(content);
+            long runEnd = rEnds.get(i);
+            parts.add(new Syllable(rStarts.get(i), runEnd, from, cur.length()));
+            wEnd = Math.max(wEnd, runEnd);
+            if (!anyWhitespace || Character.isWhitespace(raw.charAt(raw.length() - 1))) {
+                flushWord(words, cur, parts, wStart, wEnd);
+            }
+        }
+        flushWord(words, cur, parts, wStart, wEnd);
+        return words;
+    }
+
+    private static void flushWord(ArrayList<Word> out, StringBuilder cur, ArrayList<Syllable> parts, long start, long end) {
+        if (cur.length() > 0) {
+            String txt = cur.toString();
+            out.add(new Word(start, Math.max(start + 40L, end), txt, Syllable.normalized(parts, txt.length())));
+        }
+        cur.setLength(0);
+        parts.clear();
+    }
+
+    private static Line splitTrailingBracket(Line line) {
+        if (line.background != null || line.isGap) return line;
+        int open = bracketStart(line.text);
+        if (open <= 0) return line;
+        String lead = line.text.substring(0, open).trim();
+        String backing = line.text.substring(open).trim();
+        if (lead.isEmpty()) return line;
+        boolean hasAlnum = false;
+        for (int i = 0; i < backing.length(); i++) {
+            if (Character.isLetterOrDigit(backing.charAt(i))) {
+                hasAlnum = true;
+                break;
+            }
+        }
+        if (!hasAlnum) return line;
+
+        if (line.words.isEmpty()) {
+            Line bg = new Line(line.timeMs, line.endMs, backing, Collections.<Word>emptyList(), line.rightAligned);
+            return new Line(line.timeMs, line.endMs, lead, Collections.<Word>emptyList(), line.rightAligned, bg);
+        }
+
+        int split = -1;
+        int at = 0;
+        for (int i = 0; i < line.words.size(); i++) {
+            if (at == open) {
+                split = i;
+                break;
+            }
+            if (at > open) break;
+            at += line.words.get(i).text.length() + 1;
+        }
+        if (split <= 0) return line;
+        List<Word> leadWords = new ArrayList<>(line.words.subList(0, split));
+        List<Word> bgWords = new ArrayList<>(line.words.subList(split, line.words.size()));
+        long bgStart = bgWords.get(0).startMs;
+        long bgEnd = bgWords.get(bgWords.size() - 1).endMs;
+        long leadEnd = leadWords.get(leadWords.size() - 1).endMs;
+        Line bg = new Line(bgStart, bgEnd, backing, bgWords, line.rightAligned);
+        return new Line(line.timeMs, leadEnd, lead, leadWords, line.rightAligned, bg);
+    }
+
+    private static int bracketStart(String text) {
+        int n = text.length();
+        if (n < 3 || (text.charAt(n - 1) != ')' && text.charAt(n - 1) != '\uFF09')) return -1;
+        int depth = 0;
+        for (int i = n - 1; i >= 0; i--) {
+            char ch = text.charAt(i);
+            if (ch == ')' || ch == '\uFF09') depth++;
+            else if (ch == '(' || ch == '\uFF08') {
+                depth--;
+                if (depth == 0) return i > 0 ? i : -1;
+            }
+        }
+        return -1;
+    }
+
+    private static String decodeEntities(String text) {
+        if (text == null || text.indexOf('&') < 0) return text == null ? "" : text;
+        Matcher hm = HTML_HEX.matcher(text);
+        StringBuffer sb = new StringBuffer();
+        while (hm.find()) {
+            hm.appendReplacement(sb, Matcher.quoteReplacement(codePointStr(hm.group(1), 16, hm.group(0))));
+        }
+        hm.appendTail(sb);
+        Matcher dm = HTML_DEC.matcher(sb.toString());
+        sb.setLength(0);
+        while (dm.find()) {
+            dm.appendReplacement(sb, Matcher.quoteReplacement(codePointStr(dm.group(1), 10, dm.group(0))));
+        }
+        dm.appendTail(sb);
+        return sb.toString()
+                .replace("&apos;", "'")
+                .replace("&quot;", "\"")
+                .replace("&nbsp;", " ")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&amp;", "&");
+    }
+
+    private static String codePointStr(String num, int radix, String fallback) {
+        try {
+            int val = Integer.parseInt(num, radix);
+            return Character.isValidCodePoint(val) ? new String(Character.toChars(val)) : fallback;
+        } catch (Exception e) {
+            return fallback;
+        }
+    }
+
+    private static float liftHeight(Word w) {
+        float held = (float) Math.max(0L, w.endMs - w.startMs);
+        float through = Math.max(0f, Math.min(1f, (held - LIFT_QUICK_MS) / (LIFT_HELD_MS - LIFT_QUICK_MS)));
+        return LIFT_FLOOR + (1f - LIFT_FLOOR) * smooth(through);
+    }
+
+    private static float smooth(float f) {
+        float x = Math.max(0f, Math.min(1f, f));
+        return x * x * (3f - 2f * x);
+    }
+
+    private static float decayRate(int length, float heldMs) {
+        boolean isLong = length > GROW_DECAY_LONG_CHARS;
+        boolean quick = heldMs < GROW_DECAY_QUICK_MS;
+        if (!isLong && !quick) return 0f;
+        float s = 0f;
+        if (isLong) {
+            s += Math.min((length - GROW_DECAY_LONG_CHARS) / 5f, 1f) * GROW_DECAY_LONG;
+        }
+        if (quick) {
+            float sh = Math.max(0f, 1f - (heldMs - GROW_DECAY_QUICK_FLOOR_MS) / 400f);
+            s += sh * (length > 3 ? GROW_DECAY_QUICK : GROW_DECAY_QUICK_TINY);
+        }
+        return Math.min(s, GROW_DECAY_MAX);
+    }
+
+    private static boolean isBlockScript(char ch) {
+        return (ch >= '\u4E00' && ch <= '\u9FFF')
+                || (ch >= '\u3040' && ch <= '\u309F')
+                || (ch >= '\u30A0' && ch <= '\u30FF')
+                || (ch >= '\uAC00' && ch <= '\uD7AF');
+    }
+
+    private static boolean isJoinedScript(char ch) {
+        return ch >= '\u0590' && ch <= '\u08FF';
+    }
+
+    private static boolean isUnspacedScript(char ch) {
+        return (ch >= '\u3400' && ch <= '\u9FFF')
+                || (ch >= '\u3040' && ch <= '\u30FF')
+                || (ch >= '\u0E00' && ch <= '\u0E7F');
     }
 
     private static long parseStamp(String minS, String secS, String fracS) {
