@@ -167,6 +167,7 @@ public class MainActivity extends Activity {
     TextView pPageTitle, pTitle, pArtist, pAlbum, pStripTitle, pStripSub, sleepBadgeTv, qUndoText;
     ProgressLine miniProg;
     SeekCapsule pSeek, pVolume;
+    View playerBottom;
     IconView miniFavBtn, miniToggleBtn, pPlayPauseBtn, pShuffleBtn, pRepeatBtn, pSleepBtn,
             pFavBtn, pStripFavBtn, pQueueBtn, pLyricsBtn, pMoreBtn, pAddPlBtn, pEqBtn;
     DragList qList, list;
@@ -1986,6 +1987,8 @@ public class MainActivity extends Activity {
         nowPane.setVisibility(playerPage == PAGE_NOW ? View.VISIBLE : View.GONE);
         qPane.setVisibility(playerPage == PAGE_QUEUE ? View.VISIBLE : View.GONE);
         lyricsPane.setVisibility(playerPage == PAGE_LYRICS ? View.VISIBLE : View.GONE);
+        // the queue page is just the list + search bar: hide seekbar/controls/volume so search sits at the bottom
+        if (playerBottom != null) playerBottom.setVisibility(playerPage == PAGE_QUEUE ? View.GONE : View.VISIBLE);
         if (pPageTitle != null) {
             pPageTitle.setText(playerPage == PAGE_QUEUE ? "Queue" : (playerPage == PAGE_LYRICS ? "Lyrics" : "Now Playing"));
         }
@@ -2447,7 +2450,7 @@ public class MainActivity extends Activity {
         qBar.addView(qSearch, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         qBar.addView(qClear, new LinearLayout.LayoutParams(dp(44), dp(44)));
         LinearLayout.LayoutParams qbLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        qbLp.setMargins(dp(12), dp(4), dp(12), dp(4));
+        qbLp.setMargins(dp(12), dp(4), dp(12), dp(10));
         qPane.addView(qBar, qbLp);
 
         qUndoBar = new LinearLayout(this);
@@ -2538,6 +2541,7 @@ public class MainActivity extends Activity {
 
         // ---- Bottom Deck: Scrubber -> Times -> [Lyrics | Shuffle | Prev | Play/Pause | Next | Repeat | Sleep] -> Volume Bar ----
         LinearLayout bottom = new LinearLayout(this);
+        playerBottom = bottom;
         bottom.setOrientation(LinearLayout.VERTICAL);
         bottom.setGravity(Gravity.CENTER_HORIZONTAL);
         bottom.setPadding(dp(20), dp(6), dp(20), dp(12));
