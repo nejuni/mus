@@ -79,6 +79,7 @@ final class LyricsView extends View {
     private long baseUptimeMs;
     private boolean playing;
     private boolean blurEnabled = true;
+    private boolean peek;   // compact, non-scrolling preview used on the Now Playing page
     private SeekListener seekListener;
 
     private final ArrayList<StaticLayout> layouts = new ArrayList<>();
@@ -172,6 +173,25 @@ final class LyricsView extends View {
         seekListener = l;
     }
 
+    // Compact preview mode: same renderer and sync as the full view (word sweep, glow, falloff), but smaller type,
+    // the active line pinned near the top, and no touch scrolling (tap is left to the parent's click listener).
+    void setPeek(boolean on) {
+        if (peek == on) return;
+        peek = on;
+        float em = on ? 19f * sp : emPx;
+        textPaint.setTextSize(em);
+        glowPaint.setTextSize(em);
+        backPaint.setTextSize((on ? 14f : 20f) * sp);
+        emptyPaint.setTextSize((on ? 13f : 15f) * sp);
+        setFadingEdgeLength(Math.round((on ? 16 : 44) * d));
+        rebuildLayouts();
+        invalidate();
+    }
+
+    private int padXPx() {
+        return Math.round((peek ? 4 : 24) * d);
+    }
+
     void setBlurEnabled(boolean enabled) {
         if (blurEnabled != enabled) {
             blurEnabled = enabled;
@@ -244,6 +264,7 @@ final class LyricsView extends View {
     private float focusYFor(int idx) {
         int h = getHeight();
         if (h <= 0 || idx < 0 || idx >= ys.size()) return 0f;
+        if (peek) return clampScroll(ys.get(idx) - 2 * d);
         float desired = ys.get(idx) - h * 0.34f + heights.get(idx) * 0.5f;
         return clampScroll(desired);
     }
@@ -270,11 +291,11 @@ final class LyricsView extends View {
         int w = getWidth();
         if (w <= 0 || n == 0) return;
         measuredW = w;
-        int padX = Math.round(24 * d);
+        int padX = padXPx();
         int innerInset = Math.round(glowRoomPx);
         int textW = Math.max(Math.round(80 * d), w - padX * 2 - innerInset * 2);
-        int topPad = Math.round(getHeight() > 0 ? Math.min(112 * d, getHeight() * 0.22f) : 48 * d);
-        int rowSpacing = Math.round(14 * d);
+        int topPad = peek ? Math.round(2 * d) : Math.round(getHeight() > 0 ? Math.min(112 * d, getHeight() * 0.22f) : 48 * d);
+        int rowSpacing = Math.round((peek ? 8 : 14) * d);
         int y = topPad;
 
         for (int i = 0; i < n; i++) {
@@ -284,7 +305,7 @@ final class LyricsView extends View {
             StaticLayout sl = null;
             StaticLayout bgSl = null;
             if (line.isGap) {
-                leadH = Math.round(40 * d);
+                leadH = Math.round((peek ? 28 : 40) * d);
                 totalRowH = leadH;
             } else {
                 Layout.Alignment align = (line.rightAligned ^ line.rtl)
@@ -316,7 +337,8 @@ final class LyricsView extends View {
             animBlur[i] = 0f;
             animBgOpen[i] = 0f;
         }
-        int bottomPad = Math.round(getHeight() > 0 ? Math.max(80 * d, getHeight() * 0.45f) : 120 * d);
+        int bottomPad = peek ? Math.round(Math.max(24 * d, getHeight() * 0.9f))
+                : Math.round(getHeight() > 0 ? Math.max(80 * d, getHeight() * 0.45f) : 120 * d);
         totalH = y + bottomPad;
         if (data.synced) {
             int idx = Lyrics.activeIndex(data, currentClockMs());
@@ -336,7 +358,7 @@ final class LyricsView extends View {
 
     @Override
     public boolean onTouchEvent(MotionEvent ev) {
-        if (data.lines.isEmpty()) return super.onTouchEvent(ev);
+        if (peek || data.lines.isEmpty()) return super.onTouchEvent(ev);
         detector.onTouchEvent(ev);
         if (velocity == null) velocity = VelocityTracker.obtain();
         velocity.addMovement(ev);
@@ -433,7 +455,7 @@ final class LyricsView extends View {
             }
         }
 
-        int padX = Math.round(24 * d);
+        int padX = padXPx();
         int activeIdx = data.synced ? Lyrics.activeIndex(data, pos) : -1;
         boolean browsing = !autoFollow;
         boolean blurSupported = blurEnabled && Build.VERSION.SDK_INT >= 28; // Hardware Canvas supports BlurMaskFilter on text from API 28+

@@ -181,7 +181,8 @@ public class MainActivity extends Activity {
     IconView pPlayPauseBtn, pShuffleBtn, pRepeatBtn, pSleepBtn,
             pFavBtn, pStripFavBtn, pQueueBtn, pLyricsBtn, pMoreBtn, pAddPlBtn, pEqBtn;
     DragList qList, list;
-    LyricsView lyricsView;
+    LyricsView lyricsView, peekLyrics;
+    LinearLayout peekCard;
     QAdapter qAdapter;
     EditText qSearch;
     View qSearchBar;
@@ -2028,6 +2029,7 @@ public class MainActivity extends Activity {
             lyricsLoadedUri = null;
             curLyrics = Lyrics.Result.EMPTY;
             if (lyricsView != null) lyricsView.setLyrics(Lyrics.Result.EMPTY);
+            if (peekLyrics != null) peekLyrics.setLyrics(Lyrics.Result.EMPTY);
             return;
         }
         if (t.uri.equals(lyricsLoadedUri)) return;
@@ -2036,11 +2038,16 @@ public class MainActivity extends Activity {
         if (hit != null) {
             curLyrics = hit;
             if (lyricsView != null) lyricsView.setLyrics(hit);
+            if (peekLyrics != null) {
+                peekLyrics.setLyrics(hit);
+                peekLyrics.updatePlayback(Player.position(), !Player.paused);
+            }
             syncActionStates(t);
             return;
         }
         curLyrics = Lyrics.Result.EMPTY;
         if (lyricsView != null) lyricsView.setLyrics(Lyrics.Result.EMPTY);
+        if (peekLyrics != null) peekLyrics.setLyrics(Lyrics.Result.EMPTY);
         final String targetUri = t.uri;
         final String lrcUri = t.lrcUri;
         lyricsEx.execute(new Runnable() {
@@ -2055,6 +2062,10 @@ public class MainActivity extends Activity {
                         if (lyricsView != null) {
                             lyricsView.setLyrics(loaded);
                             lyricsView.updatePlayback(Player.position(), !Player.paused);
+                        }
+                        if (peekLyrics != null) {
+                            peekLyrics.setLyrics(loaded);
+                            peekLyrics.updatePlayback(Player.position(), !Player.paused);
                         }
                         syncActionStates(Player.cur());
                     }
@@ -2159,6 +2170,9 @@ public class MainActivity extends Activity {
                 if (lyricsView != null && playerPage == PAGE_LYRICS) {
                     lyricsView.updatePlayback(p, !Player.paused);
                 }
+                if (peekLyrics != null && playerPage == PAGE_NOW) {
+                    peekLyrics.updatePlayback(p, !Player.paused);
+                }
                 if (sleepBadgeTv != null) {
                     String st = SleepTimer.statusText();
                     if (st != null) sleepBadgeTv.setText(st);
@@ -2218,6 +2232,9 @@ public class MainActivity extends Activity {
         }
         if (playerPage == PAGE_LYRICS && lyricsView != null) {
             lyricsView.updatePlayback(Player.position(), !Player.paused);
+        }
+        if (playerPage == PAGE_NOW && peekLyrics != null) {
+            peekLyrics.updatePlayback(Player.position(), !Player.paused);
         }
     }
 
@@ -2549,7 +2566,37 @@ public class MainActivity extends Activity {
             actRow.addView(btn, blp);
         }
         nowPane.addView(actRow, actRowLp);
-        playerBody.addView(nowPane, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // lyrics peek: fills the space under the action row, synced exactly like the full Lyrics page; tap opens it
+        peekCard = new LinearLayout(this);
+        peekCard.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable peekBg = new GradientDrawable();
+        peekBg.setColor(CARD);
+        peekBg.setCornerRadius(dp(12));
+        peekCard.setBackground(peekBg);
+        peekCard.setPadding(dp(12), dp(8), dp(12), dp(6));
+        peekCard.setClickable(true);
+        peekCard.setOnClickListener(v -> setPlayerPage(PAGE_LYRICS));
+        LinearLayout peekHead = new LinearLayout(this);
+        peekHead.setOrientation(LinearLayout.HORIZONTAL);
+        peekHead.setGravity(Gravity.CENTER_VERTICAL);
+        TextView peekLbl = tv(11, DIM, false);
+        peekLbl.setText("Lyrics");
+        peekHead.addView(peekLbl, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        TextView peekOpen = tv(11, ACC, false);
+        peekOpen.setText("Open");
+        peekHead.addView(peekOpen);
+        peekCard.addView(peekHead);
+        peekLyrics = new LyricsView(this);
+        peekLyrics.setPeek(true);
+        peekLyrics.setBlurEnabled(lyricsBlurEnabled);
+        peekLyrics.setOnClickListener(v -> setPlayerPage(PAGE_LYRICS));
+        peekCard.addView(peekLyrics, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        LinearLayout.LayoutParams peekLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1);
+        peekLp.topMargin = dp(10);
+        peekLp.bottomMargin = dp(8);
+        nowPane.addView(peekCard, peekLp);
+        playerBody.addView(nowPane, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         // 2) PAGE_QUEUE: qPane holds qSubHead + DragList + qUndoBar
         qPane = new LinearLayout(this);
@@ -3761,6 +3808,10 @@ public class MainActivity extends Activity {
                                     lyricsView.setLyrics(parsed);
                                     lyricsView.updatePlayback(Player.position(), !Player.paused);
                                 }
+                                if (peekLyrics != null) {
+                                    peekLyrics.setLyrics(parsed);
+                                    peekLyrics.updatePlayback(Player.position(), !Player.paused);
+                                }
                                 syncActionStates(cur);
                             }
                             Toast.makeText(MainActivity.this,
@@ -3846,6 +3897,7 @@ public class MainActivity extends Activity {
                     lyricsBlurEnabled = checked;
                     prefs.edit().putBoolean("lyricsBlur", checked).apply();
                     if (lyricsView != null) lyricsView.setBlurEnabled(checked);
+                    if (peekLyrics != null) peekLyrics.setBlurEnabled(checked);
                 }));
 
         // ---- Last.fm Scrobbling section ----
