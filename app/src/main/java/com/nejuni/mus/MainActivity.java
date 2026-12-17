@@ -2284,7 +2284,7 @@ public class MainActivity extends Activity {
         alLp.topMargin = dp(2);
         nowPane.addView(pAlbum, alLp);
 
-        // Action Row: Favourite | Queue | Add to Playlist | More (Three dots -> Find Lyrics + Song Info + EQ)
+        // Action Row: Favourite | Queue | Add to Playlist | More (Three dots -> Embed Lyrics + Song Info + EQ)
         LinearLayout actRow = new LinearLayout(this);
         actRow.setOrientation(LinearLayout.HORIZONTAL);
         actRow.setGravity(Gravity.CENTER);
@@ -3212,18 +3212,79 @@ public class MainActivity extends Activity {
     void showNowPlayingMoreMenu() {
         Player.Track t = Player.cur();
         if (t == null) return;
-        String[] items = new String[]{"Find lyrics", "Song info", "Equalizer"};
+        String[] items = new String[]{"Embed lyrics", "Song info", "Equalizer"};
         new AlertDialog.Builder(this)
                 .setTitle(t.title)
                 .setItems(items, new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface d, int which) {
-                        if (which == 0) showFindLyricsProviders();
+                        if (which == 0) showEmbedLyricsOptions();
                         else if (which == 1) showCurrentTrackInfo();
                         else EqController.showDialog(MainActivity.this, () -> syncActionStates(Player.cur()));
                     }
                 })
                 .show();
+    }
+
+    void showEmbedLyricsOptions() {
+        final Player.Track track = Player.cur();
+        if (track == null) return;
+        String[] items = new String[]{"Find lyrics", "Paste lyrics"};
+        new AlertDialog.Builder(this)
+                .setTitle("Embed lyrics")
+                .setItems(items, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which) {
+                        if (which == 0) showFindLyricsProviders();
+                        else showPasteLyricsDialog(track);
+                    }
+                })
+                .show();
+    }
+
+    void showPasteLyricsDialog(final Player.Track track) {
+        final EditText input = new EditText(this);
+        input.setHint("Paste lyrics here");
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        input.setSingleLine(false);
+        input.setMinLines(8);
+        input.setMaxLines(14);
+        input.setGravity(Gravity.TOP | Gravity.START);
+        input.setVerticalScrollBarEnabled(true);
+        input.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        wrap.setPadding(dp(18), dp(8), dp(18), dp(4));
+        wrap.addView(input, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        final AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle("Paste lyrics")
+                .setView(wrap)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Embed", null)
+                .create();
+        dlg.getWindow().setSoftInputMode(
+                android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE
+                        | android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        dlg.show();
+        input.requestFocus();
+        // Override so the dialog stays open when nothing was pasted
+        dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String text = input.getText().toString().trim();
+            if (text.isEmpty()) {
+                Toast.makeText(MainActivity.this, "Paste some lyrics first", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            dlg.dismiss();
+            int kind = LyricsFinder.KIND_PLAIN;
+            if (text.matches("(?s).*<\\d+:\\d+(?:\\.\\d+)?>.*")) kind = LyricsFinder.KIND_SYLLABLE;
+            else if (java.util.regex.Pattern.compile("^\\[\\d+:\\d+(?:[.:]\\d+)?\\][^\\n\\[]*\\[\\d+:\\d+(?:[.:]\\d+)?\\][^\\n\\[]*\\[\\d+:\\d+(?:[.:]\\d+)?\\]", java.util.regex.Pattern.MULTILINE).matcher(text).find()) kind = LyricsFinder.KIND_SYLLABLE;
+            else if (text.matches("(?s).*\\[\\d+:\\d+(?:\\.\\d+)?\\].*")) kind = LyricsFinder.KIND_SIMPLE_LRC;
+            embedFetchedLyrics(new LyricsFinder.SearchResult("Pasted", text, kind, null), track);
+        });
     }
 
     void showFindLyricsProviders() {

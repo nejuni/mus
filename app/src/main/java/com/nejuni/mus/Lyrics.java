@@ -480,7 +480,7 @@ final class Lyrics {
 
         String embedded = readEmbedded(ctx, Uri.parse(uriString));
         String raw = null;
-        // Prefer embedded lyrics if tagged by Find Lyrics ([re:...]), otherwise .lrc sidecar first
+        // Prefer embedded lyrics if tagged by Embed Lyrics ([re:...]), otherwise .lrc sidecar first
         if (embedded != null && embedded.trim().startsWith("[re:")) {
             raw = embedded;
         } else if (lrcUriString != null && !lrcUriString.isEmpty()) {
@@ -565,6 +565,25 @@ final class Lyrics {
                 cleanedBody = cleanedBody.substring(3).trim();
             } else if (cleanedBody.startsWith("v1:") || cleanedBody.startsWith("V1:")) {
                 cleanedBody = cleanedBody.substring(3).trim();
+            }
+
+            // Inline stamps: word-by-word "[t]My [t]baby [t]lives[t]" -> Enhanced "<t>" word stamps,
+            // line-level with end stamp "[t]My baby lives[t]" -> just strip the trailing end stamp.
+            if (stamps.size() == 1 && !WORD_STAMP.matcher(cleanedBody).find()) {
+                int inlineCount = 0;
+                Matcher inl = LINE_STAMP.matcher(cleanedBody);
+                while (inl.find()) inlineCount++;
+                if (inlineCount > 0) {
+                    String trimBody = cleanedBody.trim();
+                    Matcher tail = Pattern.compile("\\[\\d{1,3}:\\d{2}(?:[.:]\\d{2,3})?]$").matcher(trimBody);
+                    if (inlineCount == 1 && tail.find()) {
+                        cleanedBody = trimBody.substring(0, tail.start()).trim();
+                    } else {
+                        String firstStamp = trimmed.substring(1, lastEnd - 1);
+                        cleanedBody = "<" + firstStamp + ">"
+                                + cleanedBody.replaceAll("\\[(\\d{1,3}:\\d{2}(?:[.:]\\d{2,3})?)]", "<$1>");
+                    }
+                }
             }
 
             for (long st : stamps) {
