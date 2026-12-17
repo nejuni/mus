@@ -1,5 +1,8 @@
 package com.nejuni.mus;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.BroadcastReceiver;
@@ -12,6 +15,8 @@ import android.content.UriPermission;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.Typeface;
@@ -34,10 +39,12 @@ import android.view.GestureDetector;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.VelocityTracker;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
 import android.view.WindowInsets;
+import android.view.animation.DecelerateInterpolator;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.AdapterView;
@@ -428,21 +435,288 @@ public class MainActivity extends Activity {
         });
     }
 
+    // ------------------------------------------------------------------ finger-following page slide
+    // Swiping between library tabs, Library <-> Now Playing, and Now Playing <-> Queue moves the pages
+    // together with the finger, then settles (or springs back) on release.
+    static final int SL_TAB = 1, SL_TO_PLAYER = 2, SL_TO_LIB = 3, SL_PLAYER_PAGE = 4;
+    LinearLayout slideRoot;
+    FrameLayout slideFrame, slideBody;
+    boolean slArmed, slActive, slAnimating;
+    int slKind, slDir, slTarget, slPrevPage, slW;
+    float slDownX, slDownY, slX;
+    VelocityTracker slVt;
+    ImageView slOverlay, slStaleOv;
+    Nav slNav;
+    ArrayList<Nav> slNavStack;
+    final ArrayList<View> slLive = new ArrayList<>();
+
     @Override
     public boolean dispatchTouchEvent(MotionEvent ev) {
-        if (mainSwipe != null) mainSwipe.onTouchEvent(ev);
-        if (queueOpen && (playerPage == PAGE_NOW || playerPage == PAGE_QUEUE)) {
-            if (playerSwipe == null) initPlayerSwipe();
-            if (ev.getActionMasked() == MotionEvent.ACTION_DOWN) {
-                playerSwipeBlocked = touchInView(pSeek, ev.getRawX(), ev.getRawY())
-                        || touchInView(pVolume, ev.getRawX(), ev.getRawY())
-                        || (playerPage == PAGE_QUEUE && (touchOnQueueGripStrip(ev.getRawX(), ev.getRawY())
-                                || touchInView(qSearchBar, ev.getRawX(), ev.getRawY())
-                                || touchInView(qResultsScroll, ev.getRawX(), ev.getRawY())));
-            }
-            playerSwipe.onTouchEvent(ev);
-        }
+        if (slAnimating) return true;
+        if (slideDrag(ev)) return true;
         return super.dispatchTouchEvent(ev);
+    }
+
+    void slDisarm() {
+        slArmed = false;
+        slActive = false;
+        if (slVt != null) {
+            slVt.recycle();
+            slVt = null;
+        }
+    }
+
+    boolean slideDrag(MotionEvent ev) {
+        int a = ev.getActionMasked();
+        if (a == MotionEvent.ACTION_DOWN) {
+            slDisarm();
+            if (settingsOpen || slideBody == null || slideRoot == null) return false;
+            if (queueOpen) {
+                if (playerPage != PAGE_NOW && playerPage != PAGE_QUEUE) return false;
+                float rx = ev.getRawX(), ry = ev.getRawY();
+                if (touchInView(pSeek, rx, ry) || touchInView(pVolume, rx, ry)) return false;
+                if (playerPage == PAGE_QUEUE && (touchOnQueueGripStrip(rx, ry)
+                        || touchInView(qSearchBar, rx, ry) || touchInView(qResultsScroll, rx, ry))) return false;
+            } else if (selecting) {
+                return false;
+            }
+            slArmed = true;
+            slDownX = ev.getRawX();
+            slDownY = ev.getRawY();
+            slVt = VelocityTracker.obtain();
+            slVt.addMovement(ev);
+            return false;
+        }
+        if (!slArmed) return false;
+        if (slVt != null) slVt.addMovement(ev);
+        if (a == MotionEvent.ACTION_MOVE) {
+            float dx = ev.getRawX() - slDownX, dy = ev.getRawY() - slDownY;
+            if (!slActive) {
+                if (Math.abs(dy) > dp(20) && Math.abs(dy) > Math.abs(dx)) {
+                    slDisarm();
+                    return false;
+                }
+                if (Math.abs(dx) > dp(16) && Math.abs(dx) > Math.abs(dy) * 1.6f) {
+                    if (!slStart(dx > 0 ? 1 : -1)) {
+                        slDisarm();
+                        return false;
+                    }
+                    MotionEvent c = MotionEvent.obtain(ev);
+                    c.setAction(MotionEvent.ACTION_CANCEL);
+                    super.dispatchTouchEvent(c);
+                    c.recycle();
+                    slActive = true;
+                } else {
+                    return false;
+                }
+            }
+            slMove(dx);
+            return true;
+        }
+        if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
+            if (!slActive) {
+                slDisarm();
+                return false;
+            }
+            float vx = 0;
+            if (slVt != null) {
+                slVt.computeCurrentVelocity(1000);
+                vx = slVt.getXVelocity();
+            }
+            boolean commit;
+            if (a == MotionEvent.ACTION_CANCEL) commit = false;
+            else if (vx * slDir > dp(700) && Math.abs(slX) > dp(24)) commit = true;
+            else if (vx * slDir < -dp(700)) commit = false;
+            else commit = Math.abs(slX) > slW * 0.33f;
+            slDisarm();
+            slFinish(commit);
+            return true;
+        }
+        return slActive;
+    }
+
+    Bitmap slSnap(View v) {
+        Bitmap b = Bitmap.createBitmap(Math.max(1, v.getWidth()), Math.max(1, v.getHeight()), Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(b);
+        c.drawColor(BG);
+        v.draw(c);
+        return b;
+    }
+
+    ImageView slMakeOverlay(View of, ViewGroup parent) {
+        ImageView ov = new ImageView(this);
+        ov.setScaleType(ImageView.ScaleType.FIT_XY);
+        ov.setImageBitmap(slSnap(of));
+        parent.addView(ov, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        return ov;
+    }
+
+    void slRemoveOverlay(ImageView ov) {
+        if (ov != null && ov.getParent() instanceof ViewGroup) ((ViewGroup) ov.getParent()).removeView(ov);
+    }
+
+    // Decide what the swipe does and prepare both pages. Returns false if there is nothing to slide to.
+    boolean slStart(int dir) {
+        slW = slideRoot.getWidth();
+        if (slW <= 0) return false;
+        if (slStaleOv != null) {
+            slRemoveOverlay(slStaleOv);
+            slStaleOv = null;
+        }
+        slDir = dir;
+        slX = 0;
+        slLive.clear();
+        if (queueOpen) {
+            if (playerPage == PAGE_NOW && dir < 0) {
+                slKind = SL_PLAYER_PAGE;
+                slPrevPage = PAGE_NOW;
+                slOverlay = slMakeOverlay(queueView, slideFrame);
+                setPlayerPage(PAGE_QUEUE);
+            } else if (playerPage == PAGE_QUEUE && dir > 0) {
+                slKind = SL_PLAYER_PAGE;
+                slPrevPage = PAGE_QUEUE;
+                slOverlay = slMakeOverlay(queueView, slideFrame);
+                setPlayerPage(PAGE_NOW);
+            } else if (playerPage == PAGE_NOW && dir > 0) {
+                slKind = SL_TO_LIB;
+                slNav = snapshot();
+                slNavStack = new ArrayList<>(navStack);
+                selectTab(4);
+            } else {
+                return false;
+            }
+            slApply(0);
+            return true;
+        }
+        int pos = 0;
+        for (int i = 0; i < SWIPE_ORDER.length; i++) if (SWIPE_ORDER[i] == mode) pos = i;
+        int np = pos + (dir > 0 ? -1 : 1);
+        if (np < 0) {
+            if (Player.cur() == null) return false;
+            slKind = SL_TO_PLAYER;
+            openQueue(PAGE_NOW);
+        } else if (np >= SWIPE_ORDER.length) {
+            return false;
+        } else {
+            slKind = SL_TAB;
+            slTarget = SWIPE_ORDER[np];
+            slNav = snapshot();
+            slNavStack = new ArrayList<>(navStack);
+            for (int i = 0; i < slideBody.getChildCount(); i++) slLive.add(slideBody.getChildAt(i));
+            slOverlay = slMakeOverlay(slideBody, slideBody);
+            selectTab(slTarget);
+        }
+        slApply(0);
+        return true;
+    }
+
+    void slMove(float dx) {
+        float x = dx - slDir * dp(16);
+        if (slDir > 0) x = Math.max(0f, Math.min((float) slW, x));
+        else x = Math.min(0f, Math.max((float) -slW, x));
+        slX = x;
+        slApply(x);
+    }
+
+    void slApply(float x) {
+        float inX = x + (slDir > 0 ? -slW : slW);
+        switch (slKind) {
+            case SL_TAB:
+                if (slOverlay != null) slOverlay.setTranslationX(x);
+                for (View v : slLive) v.setTranslationX(inX);
+                break;
+            case SL_TO_PLAYER:
+                slideRoot.setTranslationX(x);
+                queueView.setTranslationX(inX);
+                break;
+            case SL_TO_LIB:
+                queueView.setTranslationX(x);
+                slideRoot.setTranslationX(inX);
+                break;
+            case SL_PLAYER_PAGE:
+                if (slOverlay != null) slOverlay.setTranslationX(x);
+                queueView.setTranslationX(inX);
+                break;
+            default:
+                break;
+        }
+    }
+
+    void slFinish(final boolean commit) {
+        slAnimating = true;
+        final float from = slX;
+        final float to = commit ? slDir * slW : 0f;
+        ValueAnimator va = ValueAnimator.ofFloat(from, to);
+        va.setDuration(Math.max(90L, (long) (240f * Math.abs(to - from) / Math.max(1, slW))));
+        va.setInterpolator(new DecelerateInterpolator());
+        va.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+            @Override
+            public void onAnimationUpdate(ValueAnimator an) {
+                slApply((Float) an.getAnimatedValue());
+            }
+        });
+        va.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(Animator an) {
+                slEnd(commit);
+            }
+        });
+        va.start();
+    }
+
+    void slRestoreNav() {
+        if (slNav != null) restore(slNav);
+        if (slNavStack != null) {
+            navStack.clear();
+            navStack.addAll(slNavStack);
+        }
+        updateBack();
+    }
+
+    void slEnd(boolean commit) {
+        switch (slKind) {
+            case SL_TAB:
+                for (View v : slLive) v.setTranslationX(0);
+                if (commit) {
+                    slRemoveOverlay(slOverlay);
+                } else {
+                    if (slOverlay != null) slOverlay.setTranslationX(0);
+                    slRestoreNav();
+                    slStaleOv = slOverlay;
+                    final ImageView ov = slOverlay;
+                    h.postDelayed(new Runnable() {
+                        @Override
+                        public void run() {
+                            slRemoveOverlay(ov);
+                            if (slStaleOv == ov) slStaleOv = null;
+                        }
+                    }, 220);
+                }
+                break;
+            case SL_TO_PLAYER:
+                slideRoot.setTranslationX(0);
+                queueView.setTranslationX(0);
+                if (!commit) closeQueue();
+                break;
+            case SL_TO_LIB:
+                slideRoot.setTranslationX(0);
+                queueView.setTranslationX(0);
+                if (commit) closeQueue();
+                else slRestoreNav();
+                break;
+            case SL_PLAYER_PAGE:
+                queueView.setTranslationX(0);
+                if (!commit) setPlayerPage(slPrevPage);
+                slRemoveOverlay(slOverlay);
+                break;
+            default:
+                break;
+        }
+        slOverlay = null;
+        slLive.clear();
+        slKind = 0;
+        slActive = false;
+        slAnimating = false;
     }
 
     void showFolderPicker() {
@@ -2852,6 +3126,8 @@ public class MainActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(BG);
         final FrameLayout frame = new FrameLayout(this);
+        slideRoot = root;
+        slideFrame = frame;
         frame.setBackgroundColor(BG);
         frame.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
             @Override
@@ -3050,6 +3326,7 @@ public class MainActivity extends Activity {
 
         // list (DragList supports normal scrolling + playlist reorder when drilled into a playlist)
         FrameLayout body = new FrameLayout(this);
+        slideBody = body;
         list = new DragList(this);
         list.setDivider(null);
         list.setDividerHeight(0);
