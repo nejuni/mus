@@ -76,6 +76,7 @@ public class MainActivity extends Activity {
 
     static final int BG = 0xFF121212, FG = 0xFFEEEEEE, DIM = 0xFF9E9E9E, ACC = 0xFF4FC3F7, CARD = 0xFF1E1E1E;
     static final String[] TABS = {"ALBUMS", "ARTISTS", "SONGS", "PLAYLISTS"};
+    static final int[] TAB_ORDER = {2, 0, 1, 3};
     static final String[] UNIT = {"albums", "artists", "songs", "playlists"};
 
     static final String[][] SORT_NAMES = {
@@ -117,7 +118,7 @@ public class MainActivity extends Activity {
     Uri tree;
     int mode = 0;
     final int[] sortIdx = new int[4];
-    String fArtist, fAlbum, fAlbumName, query = "";
+    String fArtist, fAlbum, fAlbumName, fFolder, query = "";
     long fPlaylistId = -1;
     String fPlaylistName;
     int seq;
@@ -125,7 +126,7 @@ public class MainActivity extends Activity {
     static final class Nav {
         int mode, pos, off;
         int[] sorts;
-        String artist, album, albumName, playlistName;
+        String artist, album, albumName, playlistName, folder;
         long playlistId;
     }
 
@@ -247,6 +248,11 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onStop() {
+        if (search != null && search.hasFocus()) {
+            search.clearFocus();
+            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null) imm.hideSoftInputFromWindow(search.getWindowToken(), 0);
+        }
         started = false;
         Player.listener = null;
         unregisterVolumeReceiver();
@@ -291,17 +297,59 @@ public class MainActivity extends Activity {
             updateBack();
             return true;
         }
-        if (fArtist != null || fAlbum != null || inPl()) {
+        if (fArtist != null || fAlbum != null || fFolder != null || inPl()) {
             clearFilters();
             return true;
         }
         return false;
     }
 
+    void showFolderPicker() {
+        final ArrayList<String> names = new ArrayList<>();
+        final ArrayList<String> labels = new ArrayList<>();
+        Cursor c = db.rawQuery("SELECT folder,COUNT(*) FROM songs WHERE folder IS NOT NULL GROUP BY folder COLLATE NOCASE ORDER BY folder COLLATE NOCASE", null);
+        try {
+            while (c.moveToNext()) {
+                names.add(c.getString(0));
+                labels.add(c.getString(0) + "  (" + c.getLong(1) + ")");
+            }
+        } finally {
+            c.close();
+        }
+        if (names.isEmpty()) {
+            Toast.makeText(this, "No folders found", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Folders")
+                .setItems(labels.toArray(new String[0]), new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which) {
+                        navStack.add(snapshot());
+                        fFolder = names.get(which);
+                        fArtist = null;
+                        fAlbum = null;
+                        fAlbumName = null;
+                        fPlaylistId = -1;
+                        fPlaylistName = null;
+                        mode = 2;
+                        if (sortIdx[2] == 2) sortIdx[2] = 0;
+                        exitSelection();
+                        pendPos = 0;
+                        pendOff = 0;
+                        updateBack();
+                        refreshUi();
+                        reload();
+                    }
+                })
+                .show();
+    }
+
     void clearFilters() {
         fArtist = null;
         fAlbum = null;
         fAlbumName = null;
+        fFolder = null;
         fPlaylistId = -1;
         fPlaylistName = null;
         navStack.clear();
@@ -318,6 +366,7 @@ public class MainActivity extends Activity {
         n.mode = mode;
         n.artist = fArtist;
         n.album = fAlbum;
+        n.folder = fFolder;
         n.albumName = fAlbumName;
         n.playlistId = fPlaylistId;
         n.playlistName = fPlaylistName;
@@ -332,6 +381,7 @@ public class MainActivity extends Activity {
         mode = n.mode;
         fArtist = n.artist;
         fAlbum = n.album;
+        fFolder = n.folder;
         fAlbumName = n.albumName;
         fPlaylistId = n.playlistId;
         fPlaylistName = n.playlistName;
@@ -347,7 +397,7 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 33) {
             if (backHelper == null) backHelper = new BackHelper();
             backHelper.set(this,
-                    settingsOpen || queueOpen || selecting || !navStack.isEmpty() || fArtist != null || fAlbum != null || inPl(),
+                    settingsOpen || queueOpen || selecting || !navStack.isEmpty() || fArtist != null || fAlbum != null || fFolder != null || inPl(),
                     new Runnable() {
                         @Override
                         public void run() {
@@ -481,6 +531,7 @@ public class MainActivity extends Activity {
         fArtist = null;
         fAlbum = null;
         fAlbumName = null;
+        fFolder = null;
         fPlaylistId = -1;
         fPlaylistName = null;
         navStack.clear();
@@ -602,7 +653,15 @@ public class MainActivity extends Activity {
     }
 
     String where(ArrayList<String> a, String artist, String album, String q) {
+        return where(a, artist, album, fFolder, q);
+    }
+
+    String where(ArrayList<String> a, String artist, String album, String folder, String q) {
         StringBuilder w = new StringBuilder("1=1");
+        if (folder != null) {
+            w.append(" AND folder=?");
+            a.add(folder);
+        }
         if (artist != null) {
             w.append(" AND pa=? COLLATE NOCASE");
             a.add(artist);
@@ -627,7 +686,7 @@ public class MainActivity extends Activity {
         final int s = ++seq;
         final int m = mode;
         final int sort = sortIdx[m];
-        final String qa = fArtist, qb = fAlbum, qq = query;
+        final String qa = fArtist, qb = fAlbum, qf = fFolder, qq = query;
         final long qPid = fPlaylistId;
         ex.execute(new Runnable() {
             @Override
@@ -692,7 +751,7 @@ public class MainActivity extends Activity {
                                 + "WHERE " + pw + " GROUP BY p._id"
                                 + ") ORDER BY ord ASC, " + plOrder;
                     } else {
-                        String w = where(a, qa, qb, qq);
+                        String w = where(a, qa, qb, qf, qq);
                         if (m == 0) {
                             sql = "SELECT akey,album,aartist,COUNT(*),MAX(year),SUM(dur) FROM songs WHERE " + w
                                     + " GROUP BY akey ORDER BY " + SORT_SQL[0][sort];
@@ -2462,6 +2521,15 @@ public class MainActivity extends Activity {
         titles.addView(statsTv);
         top.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
 
+        IconView folderBtn = new IconView(this, "Folders", IconView.FOLDER);
+        folderBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showFolderPicker();
+            }
+        });
+        top.addView(folderBtn, new LinearLayout.LayoutParams(dp(44), dp(44)));
+
         refresh = new RefreshView(this);
         refresh.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -2484,7 +2552,8 @@ public class MainActivity extends Activity {
         // tabs (tap active tab -> scroll smoothly to top)
         LinearLayout tabRow = new LinearLayout(this);
         tabRow.setOrientation(LinearLayout.HORIZONTAL);
-        for (int i = 0; i < 4; i++) {
+        for (int pos = 0; pos < 4; pos++) {
+            final int i = TAB_ORDER[pos];
             final int idx = i;
             TextView t = tv(12, DIM, true);
             t.setText(TABS[i]);
@@ -2505,6 +2574,7 @@ public class MainActivity extends Activity {
                         fAlbum = null;
                         fAlbumName = null;
                     }
+                    if (idx == 3) fFolder = null;
                     if (inPl() && idx != 3) {
                         fPlaylistId = -1;
                         fPlaylistName = null;
@@ -2787,6 +2857,9 @@ public class MainActivity extends Activity {
         blp.setMargins(dp(12), dp(6), dp(12), dp(10));
         root.addView(bar, blp);
 
+        root.setFocusable(true);
+        root.setFocusableInTouchMode(true);
+        root.requestFocus();
         frame.addView(root, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         frame.addView(buildQueue(), new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         frame.addView(buildSettings(), new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -3354,12 +3427,13 @@ public class MainActivity extends Activity {
             int sm = (plDetail && isFavPl()) ? 2 : mode;
             sortTv.setText("Sort: " + SORT_NAMES[sm][sortIdx[sm]] + " \u25BE");
         }
-        if (fArtist != null || fAlbum != null || plDetail) {
+        if (fArtist != null || fAlbum != null || fFolder != null || plDetail) {
             String t = "";
             if (plDetail) {
                 t = fPlaylistName == null ? "Playlist" : fPlaylistName;
             } else {
-                if (fArtist != null) t += fArtist;
+                if (fFolder != null) t += "\uD83D\uDCC1 " + fFolder;
+                if (fArtist != null) t += (t.isEmpty() ? "" : "  \u203A  ") + fArtist;
                 if (fAlbum != null) t += (t.isEmpty() ? "" : "  \u203A  ") + fAlbumName;
             }
             chip.setText(t + "  \u2715");
@@ -3380,7 +3454,7 @@ public class MainActivity extends Activity {
         } else if (LibScanner.running() && n == 0) {
             LibScanner s = LibScanner.cur;
             empty.setText("Scanning\u2026 " + (s == null ? 0 : s.found) + " files found");
-        } else if (!query.trim().isEmpty() || fArtist != null || fAlbum != null) {
+        } else if (!query.trim().isEmpty() || fArtist != null || fAlbum != null || fFolder != null) {
             empty.setText("No results");
         } else {
             empty.setText("No music found.\nTap the refresh icon to scan again.");
