@@ -20,7 +20,7 @@ final class IconView extends View {
             LYRICS = 12, SLEEP = 13, VOL_LOW = 14, VOL_HIGH = 15, QUEUE = 16, PLUS = 17, CHECK = 18,
             HEART = 19, HEART_FILLED = 20, INFO = 21, PLAYLIST_ADD = 22, EQ = 23,
             SETTINGS = 24, MORE = 25,
-            SEARCH = 26, ALBUM = 27, ARTIST = 28, SONG = 29, PLAYLIST = 30;
+            SEARCH = 26, ALBUM = 27, ARTIST = 28, SONG = 29, PLAYLIST = 30, PLAYER = 31;
 
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint fillP = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -332,6 +332,14 @@ final class IconView extends View {
                 cv.drawCircle(ox + 10.5f * u, oy + 10.5f * u, 6f * u, p);
                 a.moveTo(ox + 15f * u, oy + 15f * u);
                 a.lineTo(ox + 20 * u, oy + 20 * u);
+                cv.drawPath(a, p);
+                break;
+            case PLAYER:
+                cv.drawCircle(ox + 12 * u, oy + 12 * u, 8.5f * u, p);
+                a.moveTo(ox + 10 * u, oy + 8.5f * u);
+                a.lineTo(ox + 16 * u, oy + 12 * u);
+                a.lineTo(ox + 10 * u, oy + 15.5f * u);
+                a.close();
                 cv.drawPath(a, p);
                 break;
             case ALBUM:
