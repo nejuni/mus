@@ -2919,7 +2919,7 @@ public class MainActivity extends Activity {
         top.addView(settingsBtn, new LinearLayout.LayoutParams(dp(44), dp(44)));
         root.addView(top);
 
-        // tabs (tap active tab -> scroll smoothly to top)
+        // tabs (tap active tab -> scroll smoothly to top) - placed at the very bottom, below search
         LinearLayout tabRow = new LinearLayout(this);
         tabRow.setOrientation(LinearLayout.HORIZONTAL);
         for (int pos = 0; pos < 5; pos++) {
@@ -2938,7 +2938,7 @@ public class MainActivity extends Activity {
             tabs[i] = t;
             tabRow.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         }
-        root.addView(tabRow);
+        // (tabRow is added at the bottom, below the search bar)
 
         // multi-select batch action bar
         selectBarHost = new LinearLayout(this);
@@ -3213,8 +3213,12 @@ public class MainActivity extends Activity {
         });
         bar.addView(clearBtn, new LinearLayout.LayoutParams(dp(44), dp(44)));
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        blp.setMargins(dp(12), dp(6), dp(12), dp(10));
+        blp.setMargins(dp(12), dp(6), dp(12), dp(2));
         root.addView(bar, blp);
+
+        // tab bar at the very bottom, below the search bar
+        tabRow.setPadding(0, 0, 0, dp(4));
+        root.addView(tabRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         root.setFocusable(true);
         root.setFocusableInTouchMode(true);
