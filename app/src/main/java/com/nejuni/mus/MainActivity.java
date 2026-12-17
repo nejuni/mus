@@ -172,6 +172,9 @@ public class MainActivity extends Activity {
     DragList qList, list;
     LyricsView lyricsView;
     QAdapter qAdapter;
+    EditText qSearch;
+    View qSearchBar;
+    String qFilter = "";
     Adapter adapter;
     boolean ticking, wasRunning, volReg;
 
@@ -374,9 +377,66 @@ public class MainActivity extends Activity {
     });
     }
 
+    // Now Playing page: swipe left -> Queue page, swipe right -> Folders. Works anywhere on the screen
+    // except on the seek bar / volume bar (so scrubbing never triggers a page change).
+    GestureDetector playerSwipe;
+    boolean playerSwipeBlocked;
+
+    boolean touchInView(View v, float rx, float ry) {
+        if (v == null || v.getVisibility() != View.VISIBLE) return false;
+        int[] loc = new int[2];
+        v.getLocationOnScreen(loc);
+        return rx >= loc[0] && rx <= loc[0] + v.getWidth() && ry >= loc[1] - dp(10) && ry <= loc[1] + v.getHeight() + dp(10);
+    }
+
+    // The right-hand strip of the queue list is the drag handle / 3-dot button, so a page swipe must not start there.
+    boolean touchOnQueueGripStrip(float rx, float ry) {
+        if (qList == null || qList.getVisibility() != View.VISIBLE || !touchInView(qList, rx, ry)) return false;
+        int[] loc = new int[2];
+        qList.getLocationOnScreen(loc);
+        return rx - loc[0] > qList.getWidth() - dp(100);
+    }
+
+    void initPlayerSwipe() {
+        playerSwipe = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
+            @Override
+            public boolean onFling(MotionEvent e1, MotionEvent e2, float vx, float vy) {
+                if (playerSwipeBlocked || e1 == null || e2 == null) return false;
+                if (!queueOpen || settingsOpen) return false;
+                float dx = e2.getX() - e1.getX();
+                float dy = e2.getY() - e1.getY();
+                if (!(Math.abs(dx) > Math.abs(dy) * 1.2f && Math.abs(dx) > dp(50) && Math.abs(vx) > dp(200))) return false;
+                if (playerPage == PAGE_NOW) {
+                    if (dx < 0) {
+                        setPlayerPage(PAGE_QUEUE);
+                    } else {
+                        closeQueue();
+                        selectTab(4); // FOLDERS
+                    }
+                    return true;
+                }
+                if (playerPage == PAGE_QUEUE && dx > 0) {
+                    setPlayerPage(PAGE_NOW);
+                    return true;
+                }
+                return false;
+            }
+        });
+    }
+
     @Override
     public boolean dispatchTouchEvent(MotionEvent ev) {
         if (mainSwipe != null) mainSwipe.onTouchEvent(ev);
+        if (queueOpen && (playerPage == PAGE_NOW || playerPage == PAGE_QUEUE)) {
+            if (playerSwipe == null) initPlayerSwipe();
+            if (ev.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                playerSwipeBlocked = touchInView(pSeek, ev.getRawX(), ev.getRawY())
+                        || touchInView(pVolume, ev.getRawX(), ev.getRawY())
+                        || (playerPage == PAGE_QUEUE && (touchOnQueueGripStrip(ev.getRawX(), ev.getRawY())
+                                || touchInView(qSearchBar, ev.getRawX(), ev.getRawY())));
+            }
+            playerSwipe.onTouchEvent(ev);
+        }
         return super.dispatchTouchEvent(ev);
     }
 
@@ -1896,7 +1956,7 @@ public class MainActivity extends Activity {
         playerPage = page;
         syncPlayerPageUi();
         if (page == PAGE_QUEUE && qList != null) {
-            qList.setSelection(Math.max(0, Player.index));
+            qList.setSelection(Math.max(0, qAdapter.viewPos(Player.index)));
         }
         updateBack();
     }
@@ -1946,12 +2006,13 @@ public class MainActivity extends Activity {
         updatePlayerUi();
         updateVolumeSlider();
         if (initialPage == PAGE_QUEUE && qList != null) {
-            qList.setSelection(Math.max(0, Player.index));
+            qList.setSelection(Math.max(0, qAdapter.viewPos(Player.index)));
         }
         updateBack();
     }
 
     void closeQueue() {
+        if (qSearch != null && qSearch.length() > 0) qSearch.setText("");
         queueOpen = false;
         queueView.setVisibility(View.GONE);
         updateBack();
@@ -1963,6 +2024,38 @@ public class MainActivity extends Activity {
             dismissQueueUndo(true);
         }
     };
+
+    void showQueueItemMenu(final int pos) {
+        if (pos < 0 || pos >= Player.queue.size()) return;
+        final Player.Track t = Player.queue.get(pos);
+        String[] items = new String[]{"Play next", "Add to queue", "Add to playlist", "Remove from queue"};
+        new AlertDialog.Builder(this).setTitle(t.title).setItems(items, new DialogInterface.OnClickListener() {
+            @Override
+            public void onClick(DialogInterface d, int which) {
+                if (which == 0) {
+                    if (pos == Player.index) {
+                        Toast.makeText(MainActivity.this, "Already playing", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    int target = pos > Player.index ? Player.index + 1 : Player.index;
+                    Player.move(pos, target);
+                    Toast.makeText(MainActivity.this, "Will play next", Toast.LENGTH_SHORT).show();
+                } else if (which == 1) {
+                    Player.Track copy = new Player.Track(t.doc, t.uri, t.lrcUri, t.title, t.artist, t.album, t.akey, t.dur);
+                    Player.add(MainActivity.this, Collections.singletonList(copy));
+                    Toast.makeText(MainActivity.this, "Added to queue", Toast.LENGTH_SHORT).show();
+                } else if (which == 2) {
+                    if (t.doc == null) {
+                        Toast.makeText(MainActivity.this, "Can't add this song", Toast.LENGTH_SHORT).show();
+                    } else {
+                        showPlaylistPicker(new ArrayList<>(Collections.singletonList(t.doc)));
+                    }
+                } else if (which == 3) {
+                    removeQueueTrackWithUndo(pos);
+                }
+            }
+        }).show();
+    }
 
     void removeQueueTrackWithUndo(int pos) {
         if (pos < 0 || pos >= Player.queue.size()) return;
@@ -2138,15 +2231,6 @@ public class MainActivity extends Activity {
                 if (e1 == null || e2 == null) return false;
                 float dx = e2.getX() - e1.getX();
                 float dy = e2.getY() - e1.getY();
-                if (playerPage == PAGE_NOW && Math.abs(dx) > Math.abs(dy) * 1.2f && Math.abs(dx) > dp(42)) {
-                    if (dx < 0) {
-                        setPlayerPage(PAGE_QUEUE);
-                    } else {
-                        closeQueue();
-                        selectTab(4);
-                    }
-                    return true;
-                }
                 if (dy > Math.abs(dx) * 1.2f && dy > dp(56)) {
                     closeQueue();
                     return true;
@@ -2258,6 +2342,7 @@ public class MainActivity extends Activity {
         qList.setCb(new DragList.Cb() {
             @Override
             public void onMove(int from, int to) {
+                if (!qFilter.isEmpty()) return; // reordering is disabled while a search filter is active
                 Player.move(from, to);
             }
 
@@ -2267,24 +2352,71 @@ public class MainActivity extends Activity {
                 qAdapter.notifyDataSetChanged();
             }
         });
-        qList.setSwipeCb(new DragList.SwipeCb() {
-            @Override
-            public boolean canSwipe(int pos) {
-                return Player.queue.size() > 1 && pos != Player.index;
-            }
-
-            @Override
-            public void onSwipeDismiss(int pos) {
-                removeQueueTrackWithUndo(pos);
-            }
-        });
         qList.setOnItemClickListener(new AdapterView.OnItemClickListener() {
             @Override
             public void onItemClick(AdapterView<?> p, View v, int pos, long id) {
-                Player.jump(pos);
+                Player.jump(qAdapter.realIndex(pos));
             }
         });
         qPane.addView(qList, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+
+        // search bar at the bottom of the queue
+        LinearLayout qBar = new LinearLayout(this);
+        qBar.setOrientation(LinearLayout.HORIZONTAL);
+        qBar.setGravity(Gravity.CENTER_VERTICAL);
+        GradientDrawable qbg = new GradientDrawable();
+        qbg.setColor(CARD);
+        qbg.setCornerRadius(dp(24));
+        qBar.setBackground(qbg);
+        qSearchBar = qBar;
+        qSearch = new EditText(this);
+        qSearch.setHint("Search in this queue\u2026");
+        qSearch.setHintTextColor(DIM);
+        qSearch.setTextColor(FG);
+        qSearch.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        qSearch.setSingleLine(true);
+        qSearch.setBackground(null);
+        qSearch.setPadding(dp(18), dp(10), dp(8), dp(10));
+        qSearch.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        final TextView qClear = tv(18, DIM, false);
+        qClear.setText("\u2715");
+        qClear.setGravity(Gravity.CENTER);
+        qClear.setVisibility(View.GONE);
+        qClear.setOnClickListener(v -> qSearch.setText(""));
+        qSearch.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int a, int b, int c) {
+            }
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                qFilter = s.toString().trim().toLowerCase(Locale.ROOT);
+                qClear.setVisibility(qFilter.isEmpty() ? View.GONE : View.VISIBLE);
+                qAdapter.notifyDataSetChanged();
+                if (qFilter.isEmpty()) {
+                    qList.setSelection(Math.max(0, qAdapter.viewPos(Player.index)));
+                } else {
+                    qList.setSelection(0);
+                }
+            }
+        });
+        qSearch.setOnEditorActionListener(new TextView.OnEditorActionListener() {
+            @Override
+            public boolean onEditorAction(TextView v, int actionId, KeyEvent e) {
+                InputMethodManager im = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+                if (im != null) im.hideSoftInputFromWindow(v.getWindowToken(), 0);
+                return true;
+            }
+        });
+        qBar.addView(qSearch, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        qBar.addView(qClear, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        LinearLayout.LayoutParams qbLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        qbLp.setMargins(dp(12), dp(4), dp(12), dp(4));
+        qPane.addView(qBar, qbLp);
 
         qUndoBar = new LinearLayout(this);
         qUndoBar.setOrientation(LinearLayout.HORIZONTAL);
@@ -3687,9 +3819,44 @@ public class MainActivity extends Activity {
     }
 
     final class QAdapter extends BaseAdapter {
+        // view position -> index in Player.queue (identity when no filter is active)
+        final ArrayList<Integer> vis = new ArrayList<>();
+
+        QAdapter() {
+            rebuild();
+        }
+
+        void rebuild() {
+            vis.clear();
+            for (int i = 0; i < Player.queue.size(); i++) {
+                if (qFilter.isEmpty() || matches(Player.queue.get(i))) vis.add(i);
+            }
+        }
+
+        boolean matches(Player.Track t) {
+            return (t.title != null && t.title.toLowerCase(Locale.ROOT).contains(qFilter))
+                    || (t.artist != null && t.artist.toLowerCase(Locale.ROOT).contains(qFilter))
+                    || (t.album != null && t.album.toLowerCase(Locale.ROOT).contains(qFilter));
+        }
+
+        int realIndex(int viewPos) {
+            return viewPos >= 0 && viewPos < vis.size() ? vis.get(viewPos) : -1;
+        }
+
+        int viewPos(int real) {
+            int i = vis.indexOf(real);
+            return i < 0 ? 0 : i;
+        }
+
+        @Override
+        public void notifyDataSetChanged() {
+            rebuild();
+            super.notifyDataSetChanged();
+        }
+
         @Override
         public int getCount() {
-            return Player.queue.size();
+            return vis.size();
         }
 
         @Override
@@ -3703,7 +3870,8 @@ public class MainActivity extends Activity {
         }
 
         @Override
-        public View getView(final int p, View v, ViewGroup parent) {
+        public View getView(final int vp, View v, ViewGroup parent) {
+            final int p = realIndex(vp);
             QHolder hd;
             if (v == null) {
                 LinearLayout row = new LinearLayout(MainActivity.this);
@@ -3727,15 +3895,15 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
                 cl.leftMargin = dp(12);
                 row.addView(col, cl);
-                hd.rm = new IconView(MainActivity.this, "Remove from queue", IconView.CLOSE).setScale(0.8f);
+                hd.rm = new IconView(MainActivity.this, "More options", IconView.MORE).setScale(0.9f);
                 hd.rm.setOnClickListener(new View.OnClickListener() {
                     @Override
                     public void onClick(View b) {
                         Object t = b.getTag();
-                        if (t instanceof Integer) removeQueueTrackWithUndo((Integer) t);
+                        if (t instanceof Integer) showQueueItemMenu((Integer) t);
                     }
                 });
-                row.addView(hd.rm, new LinearLayout.LayoutParams(dp(36), dp(40)));
+                row.addView(hd.rm, new LinearLayout.LayoutParams(dp(44), dp(44)));
                 row.addView(new IconView(MainActivity.this, "Drag to reorder", IconView.DRAG).decorative(),
                         new LinearLayout.LayoutParams(dp(40), dp(40)));
                 row.setTag(hd);
@@ -3745,14 +3913,14 @@ public class MainActivity extends Activity {
             }
             v.setTranslationX(0f);
             v.setAlpha(1f);
-            Player.Track t = p < Player.queue.size() ? Player.queue.get(p) : null;
+            Player.Track t = p >= 0 && p < Player.queue.size() ? Player.queue.get(p) : null;
             if (t == null) return v;
             boolean now = p == Player.index;
             hd.t1.setText(t.title);
             hd.t1.setTextColor(now ? ACC : FG);
             hd.t2.setText(t.artist + (t.album.isEmpty() ? "" : " \u00B7 " + t.album));
             hd.rm.setTag(p);
-            v.setBackgroundColor(p == dragPos ? 0xFF2A2A2A : 0);
+            v.setBackgroundColor(vp == dragPos ? 0xFF2A2A2A : 0);
             ArtCache.load(hd.img, t.akey);
             return v;
         }
