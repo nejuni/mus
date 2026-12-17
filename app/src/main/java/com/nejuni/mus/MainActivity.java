@@ -86,10 +86,10 @@ public class MainActivity extends Activity {
     static final String[] TABS = {"ALBUMS", "ARTISTS", "SONGS", "PLAYLISTS", "FOLDERS"};
     static final int[] TAB_ORDER = {2, 0, 1, 3, 4};
     // one linear swipe sequence that matches the bottom dock exactly:
-    // Songs | Queue | Player | Albums | Artists | Playlists | Folders
+    // Queue | Player | Folders | Songs | Albums | Artists | Playlists (| Search button)
     // value = library tab index, or POS_QUEUE / POS_PLAYER for the two player-screen pages
     static final int POS_QUEUE = -2, POS_PLAYER = -1;
-    static final int[] DOCK_ORDER = {2, POS_QUEUE, POS_PLAYER, 0, 1, 3, 4};
+    static final int[] DOCK_ORDER = {POS_QUEUE, POS_PLAYER, 4, 2, 0, 1, 3};
     static final String[] UNIT = {"albums", "artists", "songs", "playlists", "folders"};
 
     static final String[][] SORT_NAMES = {
@@ -370,7 +370,7 @@ public class MainActivity extends Activity {
         reload();
     }
 
-    // Swipe order = dock order: Songs <-> Queue <-> Player <-> Albums <-> Artists <-> Playlists <-> Folders.
+    // Swipe order = dock order: Queue <-> Player <-> Folders <-> Songs <-> Albums <-> Artists <-> Playlists.
     // Works anywhere on the screen except on the seek bar / volume bar (so scrubbing never triggers a page change).
     // If nothing is playing the Queue and Player pages are skipped.
 
@@ -3081,7 +3081,7 @@ public class MainActivity extends Activity {
         return b;
     }
 
-    // Bottom dock shared by the library and the player screens: Songs | Queue | Player | Albums | Artists | Playlists | Folders
+    // Bottom dock shared by the library and the player screens: Queue | Player | Folders | Songs | Albums | Artists | Playlists | Search
     // (swipe order follows this exact order, see DOCK_ORDER)
     LinearLayout buildDock(final boolean inPlayer) {
         LinearLayout row = new LinearLayout(this);
