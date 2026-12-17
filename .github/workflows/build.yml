@@ -66,6 +66,9 @@ jobs:
       # caching only: Gradle itself was installed above
       - uses: gradle/actions/setup-gradle@v5
       - name: Build
+        env:
+          LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
+          LASTFM_SECRET: ${{ secrets.LASTFM_SECRET }}
         run: |
           gradle --version
           for attempt in 1 2 3; do

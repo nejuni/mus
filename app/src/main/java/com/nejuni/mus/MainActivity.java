@@ -47,7 +47,10 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.ScrollView;
 import android.widget.SeekBar;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -140,15 +143,17 @@ public class MainActivity extends Activity {
     long pendingExportPid = -1;
     List<Player.Track> pendingExportTracks;
 
-    // mini + Now Playing / Queue / Lyrics player UI
-    boolean started, queueOpen, progTicking, showTotalDuration;
+    // mini + Now Playing / Queue / Lyrics + Settings UI
+    boolean started, queueOpen, settingsOpen, progTicking, showTotalDuration;
+    boolean lyricsBlurEnabled = true, showLyricPreviewEnabled = true;
     int playerPage = PAGE_NOW;
     int dragPos = -1;
     String miniKey, heroArtKey, lyricsLoadedUri;
     Lyrics.Result curLyrics = Lyrics.Result.EMPTY;
     Player.Track undoTrack;
     int undoPos = -1;
-    LinearLayout mini, queueView, plActionRow, selectBarHost, nowPane, qPane, lyricsPane, qUndoBar;
+    LinearLayout mini, queueView, settingsView, plActionRow, selectBarHost, nowPane, qPane, lyricsPane, qUndoBar;
+    LinearLayout settingsContent;
     FrameLayout playerBody;
     ImageView miniArt, pArt, pStripArt;
     TextView miniTitle, miniSub, playTv, qCount, qTimeLeft, qTimeRight, qTrackPos;
@@ -156,7 +161,7 @@ public class MainActivity extends Activity {
     ProgressLine miniProg;
     SeekCapsule pSeek, pVolume;
     IconView miniFavBtn, miniToggleBtn, pPlayPauseBtn, pShuffleBtn, pRepeatBtn, pSleepBtn,
-            pFavBtn, pStripFavBtn, pActionSleepBtn, pQueueBtn, pLyricsBtn, pInfoBtn, pAddPlBtn, pEqBtn;
+            pFavBtn, pStripFavBtn, pQueueBtn, pLyricsBtn, pMoreBtn, pAddPlBtn, pEqBtn;
     DragList qList, list;
     LyricsView lyricsView;
     QAdapter qAdapter;
@@ -194,11 +199,14 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         ArtCache.init(this);
+        LastFmScrobbler.init(this);
         db = Db.get(this);
         am = getSystemService(AudioManager.class);
         prefs = getSharedPreferences("p", MODE_PRIVATE);
         SleepTimer.fadeOutEnabled = prefs.getBoolean("sleepFade", true);
         showTotalDuration = prefs.getBoolean("showTotalDur", false);
+        lyricsBlurEnabled = prefs.getBoolean("lyricsBlur", true);
+        showLyricPreviewEnabled = prefs.getBoolean("showLyricPreview", true);
         for (int i = 0; i < 4; i++) sortIdx[i] = prefs.getInt("sort" + i, 0);
         String s = prefs.getString("tree", null);
         if (s != null) {
@@ -224,6 +232,7 @@ public class MainActivity extends Activity {
         super.onResume();
         if (LibScanner.running()) startTick();
         updateVolumeSlider();
+        LastFmScrobbler.flushAsync(null);
     }
 
     @Override
@@ -261,6 +270,10 @@ public class MainActivity extends Activity {
     }
 
     boolean goBack() {
+        if (settingsOpen) {
+            closeSettings();
+            return true;
+        }
         if (queueOpen) {
             if (playerPage != PAGE_NOW) {
                 setPlayerPage(PAGE_NOW);
@@ -334,7 +347,7 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 33) {
             if (backHelper == null) backHelper = new BackHelper();
             backHelper.set(this,
-                    queueOpen || selecting || !navStack.isEmpty() || fArtist != null || fAlbum != null || inPl(),
+                    settingsOpen || queueOpen || selecting || !navStack.isEmpty() || fArtist != null || fAlbum != null || inPl(),
                     new Runnable() {
                         @Override
                         public void run() {
@@ -351,10 +364,18 @@ public class MainActivity extends Activity {
         return false;
     }
 
+    boolean hasWritePerm(Uri u) {
+        if (u == null) return false;
+        for (UriPermission p : getContentResolver().getPersistedUriPermissions()) {
+            if (p.getUri().equals(u) && p.isReadPermission() && p.isWritePermission()) return true;
+        }
+        return false;
+    }
+
     void pickFolder() {
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
-                | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
         if (tree != null) i.putExtra(DocumentsContract.EXTRA_INITIAL_URI, tree);
         try {
             startActivityForResult(i, REQ_TREE);
@@ -446,8 +467,13 @@ public class MainActivity extends Activity {
 
         if (req != REQ_TREE) return;
         try {
-            getContentResolver().takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        } catch (Exception ignored) {
+            getContentResolver().takePersistableUriPermission(u,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        } catch (Exception e) {
+            try {
+                getContentResolver().takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } catch (Exception ignored) {
+            }
         }
         boolean changed = tree == null || !tree.equals(u);
         tree = u;
@@ -462,8 +488,11 @@ public class MainActivity extends Activity {
         pendPos = 0;
         pendOff = 0;
         refreshUi();
-        LibScanner.start(this, tree, db, changed);
-        startTick();
+        if (changed) {
+            LibScanner.start(this, tree, db, true);
+            startTick();
+        }
+        if (settingsOpen) rebuildSettingsRows();
         reload();
         loadStats();
     }
@@ -1539,14 +1568,14 @@ public class MainActivity extends Activity {
     void syncActionStates(Player.Track t) {
         syncFavButtons(t);
         if (pLyricsBtn != null) {
-            pLyricsBtn.setColor(!curLyrics.lines.isEmpty() ? ACC : IconView.ICON);
+            pLyricsBtn.setColor(playerPage == PAGE_LYRICS || !curLyrics.lines.isEmpty() ? ACC : IconView.ICON);
         }
         if (pEqBtn != null) {
             pEqBtn.setColor(EqController.isEnabled(this) ? ACC : IconView.ICON);
         }
         String st = SleepTimer.statusText();
-        if (pActionSleepBtn != null) {
-            pActionSleepBtn.setColor(st != null ? ACC : IconView.ICON);
+        if (pSleepBtn != null) {
+            pSleepBtn.setColor(st != null ? ACC : IconView.ICON);
         }
     }
 
@@ -1593,7 +1622,7 @@ public class MainActivity extends Activity {
 
     void updateLyricPreviewText(long posMs, Player.Track t) {
         if (t == null) return;
-        String lyricLine = Lyrics.activePreview(curLyrics, posMs);
+        String lyricLine = showLyricPreviewEnabled ? Lyrics.activePreview(curLyrics, posMs) : null;
         if (lyricLine != null && !lyricLine.isEmpty()) {
             miniSub.setText("\u266A " + lyricLine);
             miniSub.setTextColor(ACC);
@@ -1756,6 +1785,9 @@ public class MainActivity extends Activity {
             pPageTitle.setText(playerPage == PAGE_QUEUE ? "Queue" : (playerPage == PAGE_LYRICS ? "Lyrics" : "Now Playing"));
         }
         if (pQueueBtn != null) pQueueBtn.setColor(playerPage == PAGE_QUEUE ? ACC : IconView.ICON);
+        if (pLyricsBtn != null) {
+            pLyricsBtn.setColor(playerPage == PAGE_LYRICS || !curLyrics.lines.isEmpty() ? ACC : IconView.ICON);
+        }
         if (pLyricPreview != null) updateLyricPreviewText(Player.position(), Player.cur());
         if (playerPage == PAGE_LYRICS && lyricsView != null) {
             lyricsView.updatePlayback(Player.position(), !Player.paused);
@@ -1886,11 +1918,10 @@ public class MainActivity extends Activity {
         row.addView(col, cl);
         miniFavBtn = ctl("Toggle favourite", IconView.HEART, 0.85f, v -> toggleCurrentFav());
         row.addView(miniFavBtn, new LinearLayout.LayoutParams(dp(34), dp(38)));
-        row.addView(ctl("Previous", IconView.PREV, 0.92f, onPrev), new LinearLayout.LayoutParams(dp(34), dp(38)));
+        row.addView(ctl("Previous", IconView.PREV, 0.92f, onPrev), new LinearLayout.LayoutParams(dp(36), dp(38)));
         miniToggleBtn = ctl("Play or pause", IconView.PAUSE, 1.0f, onToggle);
-        row.addView(miniToggleBtn, new LinearLayout.LayoutParams(dp(34), dp(38)));
-        row.addView(ctl("Next", IconView.NEXT, 0.92f, onNext), new LinearLayout.LayoutParams(dp(34), dp(38)));
-        row.addView(ctl("Stop", IconView.STOP, 0.82f, onStop), new LinearLayout.LayoutParams(dp(34), dp(38)));
+        row.addView(miniToggleBtn, new LinearLayout.LayoutParams(dp(38), dp(38)));
+        row.addView(ctl("Next", IconView.NEXT, 0.92f, onNext), new LinearLayout.LayoutParams(dp(36), dp(38)));
         mini.addView(row);
 
         miniProg = new ProgressLine(this);
@@ -1907,7 +1938,7 @@ public class MainActivity extends Activity {
         queueView.setClickable(true);
         queueView.setVisibility(View.GONE);
 
-        // ---- Header: Back | Page Title | Sleep Badge + EQ + Sleep + Stop ----
+        // ---- Header: Back | Page Title | Equalizer only on top right ----
         LinearLayout head = new LinearLayout(this);
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
@@ -1925,19 +1956,9 @@ public class MainActivity extends Activity {
         pPageTitle.setPadding(dp(6), dp(8), dp(6), dp(8));
         head.addView(pPageTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
 
-        sleepBadgeTv = tv(11, ACC, true);
-        sleepBadgeTv.setPadding(dp(4), 0, dp(4), 0);
-        sleepBadgeTv.setVisibility(View.GONE);
-        sleepBadgeTv.setOnClickListener(v -> showSleepTimerDialog());
-        head.addView(sleepBadgeTv);
-
-        pEqBtn = ctl("Equalizer", IconView.EQ, 0.92f, v -> EqController.showDialog(MainActivity.this,
+        pEqBtn = ctl("Equalizer", IconView.EQ, 0.95f, v -> EqController.showDialog(MainActivity.this,
                 () -> syncActionStates(Player.cur())));
-        head.addView(pEqBtn, new LinearLayout.LayoutParams(dp(40), dp(40)));
-
-        pSleepBtn = ctl("Sleep timer", IconView.SLEEP, 0.92f, v -> showSleepTimerDialog());
-        head.addView(pSleepBtn, new LinearLayout.LayoutParams(dp(40), dp(40)));
-        head.addView(ctl("Stop playback", IconView.STOP, 0.88f, onStop), new LinearLayout.LayoutParams(dp(40), dp(40)));
+        head.addView(pEqBtn, new LinearLayout.LayoutParams(dp(42), dp(42)));
         queueView.addView(head);
 
         // ---- Middle switchable body: PAGE_NOW / PAGE_QUEUE / PAGE_LYRICS ----
@@ -2030,7 +2051,7 @@ public class MainActivity extends Activity {
         lpLp.topMargin = dp(8);
         nowPane.addView(pLyricPreview, lpLp);
 
-        // Action Row: Favourite | Queue | Lyrics | Sleep Timer | Add to Playlist | Info
+        // Action Row: Favourite | Queue | Add to Playlist | More (Three dots -> Find Lyrics + Song Info + EQ)
         LinearLayout actRow = new LinearLayout(this);
         actRow.setOrientation(LinearLayout.HORIZONTAL);
         actRow.setGravity(Gravity.CENTER);
@@ -2039,15 +2060,13 @@ public class MainActivity extends Activity {
 
         pFavBtn = ctl("Favourite", IconView.HEART, 1.0f, v -> toggleCurrentFav());
         pQueueBtn = ctl("Queue", IconView.QUEUE, 1.0f, v -> setPlayerPage(PAGE_QUEUE));
-        pLyricsBtn = ctl("Lyrics", IconView.LYRICS, 1.0f, v -> setPlayerPage(PAGE_LYRICS));
-        pActionSleepBtn = ctl("Sleep timer", IconView.SLEEP, 1.0f, v -> showSleepTimerDialog());
         pAddPlBtn = ctl("Add to playlist", IconView.PLAYLIST_ADD, 1.0f, v -> {
             Player.Track tr = Player.cur();
             if (tr != null && tr.doc != null) showPlaylistPicker(Collections.singletonList(tr.doc));
         });
-        pInfoBtn = ctl("Song info", IconView.INFO, 1.0f, v -> showCurrentTrackInfo());
+        pMoreBtn = ctl("More options", IconView.MORE, 1.0f, v -> showNowPlayingMoreMenu());
 
-        for (IconView btn : new IconView[]{pFavBtn, pQueueBtn, pLyricsBtn, pActionSleepBtn, pAddPlBtn, pInfoBtn}) {
+        for (IconView btn : new IconView[]{pFavBtn, pQueueBtn, pAddPlBtn, pMoreBtn}) {
             LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, dp(44), 1);
             actRow.addView(btn, blp);
         }
@@ -2199,6 +2218,7 @@ public class MainActivity extends Activity {
         lyricsPane.addView(strip);
 
         lyricsView = new LyricsView(this);
+        lyricsView.setBlurEnabled(lyricsBlurEnabled);
         lyricsView.setSeekListener(new LyricsView.SeekListener() {
             @Override
             public void onSeekToLine(long timeMs) {
@@ -2211,7 +2231,7 @@ public class MainActivity extends Activity {
 
         queueView.addView(playerBody, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
 
-        // ---- Bottom Deck: Scrubber -> Times -> Transport -> Player Volume Bar IN LAST ----
+        // ---- Bottom Deck: Scrubber -> Times -> [Lyrics | Shuffle | Prev | Play/Pause | Next | Repeat | Sleep] -> Volume Bar ----
         LinearLayout bottom = new LinearLayout(this);
         bottom.setOrientation(LinearLayout.VERTICAL);
         bottom.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -2260,39 +2280,60 @@ public class MainActivity extends Activity {
         times.addView(qTimeRight, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         bottom.addView(times, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // Transport: Shuffle | Prev | Play/Pause | Next | Repeat
+        // Transport: Lyrics | Shuffle | Prev | Play/Pause | Next | Repeat | Sleep
         LinearLayout ctr = new LinearLayout(this);
         ctr.setOrientation(LinearLayout.HORIZONTAL);
-        ctr.setGravity(Gravity.CENTER);
+        ctr.setGravity(Gravity.CENTER_VERTICAL);
         ctr.setPadding(0, dp(4), 0, dp(4));
-        pShuffleBtn = ctl("Shuffle", IconView.SHUFFLE, 1.0f, new View.OnClickListener() {
+
+        pLyricsBtn = ctl("Lyrics", IconView.LYRICS, 0.95f, v -> {
+            if (playerPage == PAGE_LYRICS) setPlayerPage(PAGE_NOW);
+            else setPlayerPage(PAGE_LYRICS);
+        });
+        ctr.addView(pLyricsBtn, new LinearLayout.LayoutParams(0, dp(48), 1));
+
+        pShuffleBtn = ctl("Shuffle", IconView.SHUFFLE, 0.95f, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 Player.toggleShuffle();
             }
         });
-        ctr.addView(pShuffleBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
-        ctr.addView(ctl("Previous", IconView.PREV, 1.3f, onPrev), new LinearLayout.LayoutParams(dp(56), dp(52)));
+        ctr.addView(pShuffleBtn, new LinearLayout.LayoutParams(0, dp(48), 1));
 
-        pPlayPauseBtn = ctl("Play or pause", IconView.PAUSE, 1.55f, onToggle);
+        ctr.addView(ctl("Previous", IconView.PREV, 1.25f, onPrev), new LinearLayout.LayoutParams(0, dp(52), 1.1f));
+
+        pPlayPauseBtn = ctl("Play or pause", IconView.PAUSE, 1.5f, onToggle);
         pPlayPauseBtn.setColor(FG);
         GradientDrawable playBg = new GradientDrawable();
         playBg.setShape(GradientDrawable.OVAL);
         playBg.setColor(CARD);
         pPlayPauseBtn.setBackground(playBg);
-        LinearLayout.LayoutParams ppLp = new LinearLayout.LayoutParams(dp(58), dp(58));
-        ppLp.setMargins(dp(10), 0, dp(10), 0);
+        LinearLayout.LayoutParams ppLp = new LinearLayout.LayoutParams(dp(56), dp(56));
+        ppLp.setMargins(dp(4), 0, dp(4), 0);
         ctr.addView(pPlayPauseBtn, ppLp);
 
-        ctr.addView(ctl("Next", IconView.NEXT, 1.3f, onNext), new LinearLayout.LayoutParams(dp(56), dp(52)));
-        pRepeatBtn = ctl("Repeat", IconView.REPEAT, 1.0f, new View.OnClickListener() {
+        ctr.addView(ctl("Next", IconView.NEXT, 1.25f, onNext), new LinearLayout.LayoutParams(0, dp(52), 1.1f));
+
+        pRepeatBtn = ctl("Repeat", IconView.REPEAT, 0.95f, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 Player.cycleRepeat();
             }
         });
-        ctr.addView(pRepeatBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
-        bottom.addView(ctr);
+        ctr.addView(pRepeatBtn, new LinearLayout.LayoutParams(0, dp(48), 1));
+
+        FrameLayout sleepWrap = new FrameLayout(this);
+        pSleepBtn = ctl("Sleep timer", IconView.SLEEP, 0.95f, v -> showSleepTimerDialog());
+        sleepWrap.addView(pSleepBtn, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        sleepBadgeTv = tv(9, ACC, true);
+        sleepBadgeTv.setGravity(Gravity.CENTER_HORIZONTAL);
+        sleepBadgeTv.setVisibility(View.GONE);
+        sleepWrap.addView(sleepBadgeTv, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
+        ctr.addView(sleepWrap, new LinearLayout.LayoutParams(0, dp(48), 1));
+
+        bottom.addView(ctr, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         // Volume Bar IN LAST (matches juni-font VolumeRow: low speaker | capsule slider | high speaker)
         LinearLayout volRow = new LinearLayout(this);
@@ -2421,15 +2462,6 @@ public class MainActivity extends Activity {
         titles.addView(statsTv);
         top.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
 
-        IconView folderBtn = new IconView(this, "Choose music folder", IconView.FOLDER);
-        folderBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                pickFolder();
-            }
-        });
-        top.addView(folderBtn, new LinearLayout.LayoutParams(dp(44), dp(44)));
-
         refresh = new RefreshView(this);
         refresh.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -2438,6 +2470,15 @@ public class MainActivity extends Activity {
             }
         });
         top.addView(refresh, new LinearLayout.LayoutParams(dp(44), dp(44)));
+
+        IconView settingsBtn = new IconView(this, "Settings", IconView.SETTINGS);
+        settingsBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openSettings();
+            }
+        });
+        top.addView(settingsBtn, new LinearLayout.LayoutParams(dp(44), dp(44)));
         root.addView(top);
 
         // tabs (tap active tab -> scroll smoothly to top)
@@ -2748,7 +2789,542 @@ public class MainActivity extends Activity {
 
         frame.addView(root, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         frame.addView(buildQueue(), new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        frame.addView(buildSettings(), new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         setContentView(frame);
+    }
+
+    // ------------------------------------------------------------------ Three-dot menu & Find Lyrics
+
+    void showNowPlayingMoreMenu() {
+        Player.Track t = Player.cur();
+        if (t == null) return;
+        String[] items = new String[]{"Find lyrics", "Song info", "Equalizer"};
+        new AlertDialog.Builder(this)
+                .setTitle(t.title)
+                .setItems(items, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which) {
+                        if (which == 0) showFindLyricsProviders();
+                        else if (which == 1) showCurrentTrackInfo();
+                        else EqController.showDialog(MainActivity.this, () -> syncActionStates(Player.cur()));
+                    }
+                })
+                .show();
+    }
+
+    void showFindLyricsProviders() {
+        final Player.Track track = Player.cur();
+        if (track == null) return;
+        String[] rows = new String[LyricsFinder.PROVIDERS.length];
+        for (int i = 0; i < LyricsFinder.PROVIDERS.length; i++) {
+            rows[i] = LyricsFinder.PROVIDERS[i] + "  \u2014  " + LyricsFinder.PROVIDER_SUBS[i];
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Find lyrics \u00B7 Pick provider")
+                .setItems(rows, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which) {
+                        runProviderSearch(LyricsFinder.PROVIDERS[which], track);
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    void runProviderSearch(final String provider, final Player.Track track) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.HORIZONTAL);
+        box.setGravity(Gravity.CENTER_VERTICAL);
+        box.setPadding(dp(22), dp(18), dp(22), dp(18));
+        ProgressBar pb = new ProgressBar(this);
+        box.addView(pb, new LinearLayout.LayoutParams(dp(28), dp(28)));
+        TextView msgTv = tv(14, FG, false);
+        msgTv.setText("Searching " + provider + "\u2026\n" + track.title);
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+        mlp.leftMargin = dp(16);
+        box.addView(msgTv, mlp);
+
+        final boolean[] cancelled = {false};
+        final AlertDialog progDlg = new AlertDialog.Builder(this)
+                .setTitle("Finding lyrics")
+                .setView(box)
+                .setNegativeButton("Cancel", (d, w) -> cancelled[0] = true)
+                .show();
+        progDlg.setOnCancelListener(d -> cancelled[0] = true);
+
+        lyricsEx.execute(new Runnable() {
+            @Override
+            public void run() {
+                final LyricsFinder.SearchResult res = LyricsFinder.searchProvider(provider, track);
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (isDestroyed() || cancelled[0]) return;
+                        try {
+                            progDlg.dismiss();
+                        } catch (Exception ignored) {
+                        }
+                        if (res.lyricsText == null || res.lyricsText.isEmpty()) {
+                            new AlertDialog.Builder(MainActivity.this)
+                                    .setTitle(provider)
+                                    .setMessage(res.error != null ? res.error : "No lyrics found.")
+                                    .setPositiveButton("Try another provider", (d, w) -> showFindLyricsProviders())
+                                    .setNegativeButton("Close", null)
+                                    .show();
+                            return;
+                        }
+                        showFetchedLyricsPreview(res, track);
+                    }
+                });
+            }
+        });
+    }
+
+    void showFetchedLyricsPreview(final LyricsFinder.SearchResult res, final Player.Track track) {
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        wrap.setPadding(dp(18), dp(8), dp(18), dp(8));
+
+        TextView badge = tv(13, ACC, true);
+        badge.setText("Type: " + res.kindLabel() + "  \u00B7  Provider: " + res.provider);
+        badge.setPadding(0, dp(2), 0, dp(8));
+        wrap.addView(badge);
+
+        ScrollView sv = new ScrollView(this);
+        TextView preview = tv(13, FG, false);
+        preview.setText(res.lyricsText);
+        preview.setTextIsSelectable(true);
+        preview.setLineSpacing(dp(2), 1.15f);
+        sv.addView(preview);
+        wrap.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(300)));
+
+        new AlertDialog.Builder(this)
+                .setTitle(track.title)
+                .setView(wrap)
+                .setPositiveButton("Embed", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int w) {
+                        embedFetchedLyrics(res, track);
+                    }
+                })
+                .setNeutralButton("Providers", (d, w) -> showFindLyricsProviders())
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    void embedFetchedLyrics(final LyricsFinder.SearchResult res, final Player.Track track) {
+        final String embedPayload = res.embedText();
+        lyricsEx.execute(new Runnable() {
+            @Override
+            public void run() {
+                String ext = "";
+                if (track.doc != null) {
+                    Cursor c = db.rawQuery("SELECT ext FROM songs WHERE doc=? LIMIT 1", new String[]{track.doc});
+                    try {
+                        if (c.moveToFirst()) ext = nz(c.getString(0));
+                    } finally {
+                        c.close();
+                    }
+                }
+                final TagEditor.WriteResult wr = TagEditor.embedLyrics(MainActivity.this, track.uri, ext, embedPayload);
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (isDestroyed()) return;
+                        if (wr.ok) {
+                            Lyrics.Result parsed = Lyrics.parse(embedPayload);
+                            Lyrics.putCache(track.uri, parsed);
+                            Player.Track cur = Player.cur();
+                            if (cur != null && cur.uri.equals(track.uri)) {
+                                curLyrics = parsed;
+                                if (lyricsView != null) {
+                                    lyricsView.setLyrics(parsed);
+                                    lyricsView.updatePlayback(Player.position(), !Player.paused);
+                                }
+                                syncActionStates(cur);
+                                updateLyricPreviewText(Player.position(), cur);
+                            }
+                            Toast.makeText(MainActivity.this,
+                                    "Embedded " + res.kindLabel() + " from " + res.provider,
+                                    Toast.LENGTH_SHORT).show();
+                        } else if (wr.permissionError) {
+                            new AlertDialog.Builder(MainActivity.this)
+                                    .setTitle("Write permission needed")
+                                    .setMessage("To embed lyrics inside audio files, re-select your music folder with write permission enabled.")
+                                    .setPositiveButton("Choose folder", (d, w) -> pickFolder())
+                                    .setNegativeButton("Cancel", null)
+                                    .show();
+                        } else {
+                            Toast.makeText(MainActivity.this, "Embed failed: " + wr.message, Toast.LENGTH_LONG).show();
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    // ------------------------------------------------------------------ Settings Screen (Folder, Lyrics, Last.fm)
+
+    LinearLayout buildSettings() {
+        settingsView = new LinearLayout(this);
+        settingsView.setOrientation(LinearLayout.VERTICAL);
+        settingsView.setBackgroundColor(BG);
+        settingsView.setClickable(true);
+        settingsView.setVisibility(View.GONE);
+
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.setPadding(dp(4), dp(6), dp(12), dp(6));
+        head.addView(ctl("Back", IconView.BACK, 1f, v -> closeSettings()),
+                new LinearLayout.LayoutParams(dp(44), dp(44)));
+        TextView stTitle = tv(18, FG, true);
+        stTitle.setText("Settings");
+        head.addView(stTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        settingsView.addView(head);
+
+        ScrollView sv = new ScrollView(this);
+        settingsContent = new LinearLayout(this);
+        settingsContent.setOrientation(LinearLayout.VERTICAL);
+        settingsContent.setPadding(dp(16), dp(4), dp(16), dp(28));
+        sv.addView(settingsContent);
+        settingsView.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        return settingsView;
+    }
+
+    void openSettings() {
+        settingsOpen = true;
+        rebuildSettingsRows();
+        settingsView.setVisibility(View.VISIBLE);
+        updateBack();
+    }
+
+    void closeSettings() {
+        settingsOpen = false;
+        settingsView.setVisibility(View.GONE);
+        updateBack();
+    }
+
+    void rebuildSettingsRows() {
+        if (settingsContent == null) return;
+        settingsContent.removeAllViews();
+
+        // ---- Library section ----
+        settingsContent.addView(settingsHeader("LIBRARY"));
+        String folderSub = tree == null ? "No folder chosen yet"
+                : leafName(tree.toString()) + (hasWritePerm(tree) ? " (Read + Write)" : " (Read-only — tap to enable tag write)");
+        settingsContent.addView(settingsActionRow("Music folder", folderSub, v -> pickFolder()));
+        settingsContent.addView(settingsActionRow("Rescan library", "Scan for new audio files & .lrc lyrics", v -> {
+            closeSettings();
+            startScan();
+        }));
+
+        // ---- Lyrics & Player section ----
+        settingsContent.addView(settingsHeader("PLAYER & LYRICS"));
+        settingsContent.addView(settingsSwitchRow("Blur inactive lyrics",
+                "Soft Gaussian blur on background lyric lines",
+                lyricsBlurEnabled, checked -> {
+                    lyricsBlurEnabled = checked;
+                    prefs.edit().putBoolean("lyricsBlur", checked).apply();
+                    if (lyricsView != null) lyricsView.setBlurEnabled(checked);
+                }));
+        settingsContent.addView(settingsSwitchRow("Show live lyric preview",
+                "Display current lyric line below album on Now Playing",
+                showLyricPreviewEnabled, checked -> {
+                    showLyricPreviewEnabled = checked;
+                    prefs.edit().putBoolean("showLyricPreview", checked).apply();
+                    updateLyricPreviewText(Player.position(), Player.cur());
+                }));
+
+        // ---- Last.fm Scrobbling section ----
+        final LastFmScrobbler.Config lc = LastFmScrobbler.config(this);
+        settingsContent.addView(settingsHeader("LAST.FM SCROBBLING"));
+
+        String acctSub;
+        if (!lc.hasCredentials()) {
+            acctSub = "API credentials not bundled — tap to configure & sign in";
+        } else if (lc.isSignedIn()) {
+            acctSub = "Signed in as " + lc.username + " (tap to sign out)";
+        } else {
+            acctSub = "Tap to sign in to " + (LastFmScrobbler.LIBREFM_ENDPOINT.equals(lc.endpoint) ? "Libre.fm" : "Last.fm");
+        }
+        settingsContent.addView(settingsSwitchRow("Last.fm Account", acctSub, lc.enabled, checked -> {
+            if (checked && !lc.isSignedIn()) {
+                showLastfmLoginDialog();
+                rebuildSettingsRows();
+            } else {
+                lc.enabled = checked;
+                LastFmScrobbler.saveConfig(MainActivity.this);
+                rebuildSettingsRows();
+            }
+        }, v -> {
+            if (lc.isSignedIn()) {
+                new AlertDialog.Builder(MainActivity.this)
+                        .setTitle("Sign out of Last.fm?")
+                        .setMessage("Signed in as " + lc.username)
+                        .setPositiveButton("Sign out", (d, w) -> {
+                            LastFmScrobbler.signOut(MainActivity.this);
+                            rebuildSettingsRows();
+                        })
+                        .setNegativeButton("Cancel", null)
+                        .show();
+            } else {
+                showLastfmLoginDialog();
+            }
+        }));
+
+        settingsContent.addView(settingsActionRow("Service endpoint",
+                LastFmScrobbler.LIBREFM_ENDPOINT.equals(lc.endpoint) ? "Libre.fm (libre.fm/2.0/)" : "Last.fm (ws.audioscrobbler.com/2.0/)",
+                v -> {
+                    String[] opts = {"Last.fm", "Libre.fm"};
+                    int curIdx = LastFmScrobbler.LIBREFM_ENDPOINT.equals(lc.endpoint) ? 1 : 0;
+                    new AlertDialog.Builder(MainActivity.this)
+                            .setTitle("Scrobble service")
+                            .setSingleChoiceItems(opts, curIdx, (d, which) -> {
+                                lc.endpoint = which == 1 ? LastFmScrobbler.LIBREFM_ENDPOINT : LastFmScrobbler.DEFAULT_ENDPOINT;
+                                LastFmScrobbler.saveConfig(MainActivity.this);
+                                d.dismiss();
+                                rebuildSettingsRows();
+                            }).show();
+                }));
+
+        settingsContent.addView(settingsSwitchRow("Scrobble tracks",
+                "Submit completed listens to Last.fm (queues offline)",
+                lc.scrobbleTracks, checked -> {
+                    lc.scrobbleTracks = checked;
+                    LastFmScrobbler.saveConfig(MainActivity.this);
+                }));
+        settingsContent.addView(settingsSwitchRow("Scrobble primary artist only",
+                "Strip featuring/collaborators before scrobbling",
+                lc.primaryArtistOnly, checked -> {
+                    lc.primaryArtistOnly = checked;
+                    LastFmScrobbler.saveConfig(MainActivity.this);
+                }));
+        settingsContent.addView(settingsSwitchRow("Send \"Now Playing\" updates",
+                "Update your Last.fm profile while listening",
+                lc.nowPlaying, checked -> {
+                    lc.nowPlaying = checked;
+                    LastFmScrobbler.saveConfig(MainActivity.this);
+                }));
+
+        settingsContent.addView(settingsSliderRow("Minimum song duration",
+                "Ignore tracks shorter than threshold",
+                lc.minDurationSec, 15, 120, val -> val + "s", val -> {
+                    lc.minDurationSec = val;
+                    LastFmScrobbler.saveConfig(MainActivity.this);
+                }));
+        settingsContent.addView(settingsSliderRow("Scrobble delay percent",
+                "Share of track played before scrobbling",
+                Math.round(lc.delayPercent * 100f), 10, 100, val -> val + "%", val -> {
+                    lc.delayPercent = val / 100f;
+                    LastFmScrobbler.saveConfig(MainActivity.this);
+                }));
+        settingsContent.addView(settingsSliderRow("Maximum scrobble delay",
+                "Cap delay for long songs",
+                lc.maxDelaySec, 30, 300, val -> val + "s", val -> {
+                    lc.maxDelaySec = val;
+                    LastFmScrobbler.saveConfig(MainActivity.this);
+                }));
+
+        int pending = LastFmScrobbler.pendingCount(this);
+        String err = LastFmScrobbler.lastOutboxError(this);
+        String outboxSub = "Pending offline scrobbles: " + pending
+                + (err != null && !err.isEmpty() ? "\nLast error: " + err : "");
+        settingsContent.addView(settingsActionRow("Flush offline scrobbles", outboxSub, v -> {
+            Toast.makeText(MainActivity.this, "Flushing Last.fm outbox\u2026", Toast.LENGTH_SHORT).show();
+            LastFmScrobbler.flushAsync((sent, dropped, rem, lastErr) -> {
+                rebuildSettingsRows();
+                Toast.makeText(MainActivity.this,
+                        "Sent: " + sent + " \u00B7 Pending: " + rem, Toast.LENGTH_SHORT).show();
+            });
+        }));
+    }
+
+    TextView settingsHeader(String title) {
+        TextView h = tv(11, ACC, true);
+        h.setText(title);
+        h.setPadding(dp(4), dp(14), dp(4), dp(6));
+        return h;
+    }
+
+    LinearLayout settingsCard() {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(CARD);
+        bg.setCornerRadius(dp(12));
+        card.setBackground(bg);
+        card.setPadding(dp(14), dp(12), dp(14), dp(12));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dp(8);
+        card.setLayoutParams(lp);
+        return card;
+    }
+
+    LinearLayout settingsActionRow(String title, String subtitle, View.OnClickListener onClick) {
+        LinearLayout card = settingsCard();
+        TextView t = tv(15, FG, false);
+        t.setText(title);
+        card.addView(t);
+        if (subtitle != null && !subtitle.isEmpty()) {
+            TextView s = tv(12, DIM, false);
+            s.setText(subtitle);
+            s.setPadding(0, dp(2), 0, 0);
+            card.addView(s);
+        }
+        card.setOnClickListener(onClick);
+        return card;
+    }
+
+    interface BoolConsumer {
+        void accept(boolean v);
+    }
+
+    interface IntConsumer {
+        void accept(int v);
+    }
+
+    interface IntFormatter {
+        String fmt(int v);
+    }
+
+    LinearLayout settingsSwitchRow(String title, String subtitle, boolean checked, BoolConsumer onToggle) {
+        return settingsSwitchRow(title, subtitle, checked, onToggle, null);
+    }
+
+    LinearLayout settingsSwitchRow(String title, String subtitle, boolean checked, BoolConsumer onToggle, View.OnClickListener rowClick) {
+        LinearLayout card = settingsCard();
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        TextView t = tv(15, FG, false);
+        t.setText(title);
+        col.addView(t);
+        if (subtitle != null && !subtitle.isEmpty()) {
+            TextView s = tv(12, DIM, false);
+            s.setText(subtitle);
+            s.setPadding(0, dp(2), 0, 0);
+            col.addView(s);
+        }
+        card.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        final Switch sw = new Switch(this);
+        sw.setChecked(checked);
+        sw.setOnCheckedChangeListener((b, isChecked) -> onToggle.accept(isChecked));
+        card.addView(sw);
+        card.setOnClickListener(rowClick != null ? rowClick : v -> sw.setChecked(!sw.isChecked()));
+        return card;
+    }
+
+    LinearLayout settingsSliderRow(String title, String subtitle, int current, final int min, int max,
+                                   final IntFormatter fmt, final IntConsumer onChange) {
+        LinearLayout card = settingsCard();
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        TextView t = tv(15, FG, false);
+        t.setText(title);
+        top.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        final TextView valTv = tv(13, ACC, true);
+        valTv.setText(fmt.fmt(current));
+        top.addView(valTv);
+        card.addView(top);
+        if (subtitle != null && !subtitle.isEmpty()) {
+            TextView s = tv(12, DIM, false);
+            s.setText(subtitle);
+            s.setPadding(0, dp(2), 0, dp(6));
+            card.addView(s);
+        }
+        SeekBar sb = new SeekBar(this);
+        sb.setMax(Math.max(1, max - min));
+        sb.setProgress(Math.max(0, Math.min(max - min, current - min)));
+        sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                valTv.setText(fmt.fmt(min + progress));
+                if (fromUser) onChange.accept(min + progress);
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar seekBar) {
+            }
+
+            @Override
+            public void onStopTrackingTouch(SeekBar seekBar) {
+            }
+        });
+        card.addView(sb);
+        return card;
+    }
+
+    void showLastfmLoginDialog() {
+        final LastFmScrobbler.Config lc = LastFmScrobbler.config(this);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(10), dp(20), dp(6));
+
+        final EditText userEt = new EditText(this);
+        userEt.setHint("Last.fm username");
+        userEt.setTextColor(FG);
+        userEt.setHintTextColor(DIM);
+        userEt.setSingleLine(true);
+        box.addView(userEt);
+
+        final EditText passEt = new EditText(this);
+        passEt.setHint("Password");
+        passEt.setTextColor(FG);
+        passEt.setHintTextColor(DIM);
+        passEt.setSingleLine(true);
+        passEt.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        box.addView(passEt);
+
+        final EditText keyEt = new EditText(this);
+        final EditText secEt = new EditText(this);
+        boolean builtWithCreds = BuildConfig.LASTFM_API_KEY != null && !BuildConfig.LASTFM_API_KEY.isEmpty()
+                && BuildConfig.LASTFM_SECRET != null && !BuildConfig.LASTFM_SECRET.isEmpty();
+        if (!builtWithCreds) {
+            keyEt.setHint("LASTFM_API_KEY (optional if set in GitHub CI)");
+            keyEt.setTextColor(FG);
+            keyEt.setHintTextColor(DIM);
+            keyEt.setSingleLine(true);
+            keyEt.setText(lc.overrideKey);
+            box.addView(keyEt);
+
+            secEt.setHint("LASTFM_SECRET");
+            secEt.setTextColor(FG);
+            secEt.setHintTextColor(DIM);
+            secEt.setSingleLine(true);
+            secEt.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+            secEt.setText(lc.overrideSecret);
+            box.addView(secEt);
+        }
+
+        new AlertDialog.Builder(this)
+                .setTitle("Last.fm Sign In")
+                .setView(box)
+                .setPositiveButton("Sign in", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int w) {
+                        if (!builtWithCreds) {
+                            lc.overrideKey = keyEt.getText().toString().trim();
+                            lc.overrideSecret = secEt.getText().toString().trim();
+                            LastFmScrobbler.saveConfig(MainActivity.this);
+                        }
+                        String u = userEt.getText().toString().trim();
+                        String p = passEt.getText().toString();
+                        if (u.isEmpty() || p.isEmpty()) return;
+                        Toast.makeText(MainActivity.this, "Signing in\u2026", Toast.LENGTH_SHORT).show();
+                        LastFmScrobbler.signIn(MainActivity.this, u, p, (ok, msg) -> {
+                            rebuildSettingsRows();
+                            Toast.makeText(MainActivity.this,
+                                    ok ? "Signed in as " + msg : "Sign in failed: " + msg,
+                                    Toast.LENGTH_LONG).show();
+                        });
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
     }
 
     final Runnable reloadRun = new Runnable() {
@@ -2794,7 +3370,7 @@ public class MainActivity extends Activity {
         int n = adapter.getCount();
         countTv.setText(nf.format(n) + " " + (plDetail ? "songs" : UNIT[mode]));
         if (tree == null && mode != 3) {
-            empty.setText("Tap here (or the folder icon) to choose your music folder");
+            empty.setText("Tap here (or open Settings) to choose your music folder");
         } else if (plRoot) {
             empty.setText("No playlists yet.\nTap here to create one or long-press any album/song.");
         } else if (plDetail && isFavPl()) {

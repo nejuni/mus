@@ -78,6 +78,7 @@ final class LyricsView extends View {
     private long basePosMs;
     private long baseUptimeMs;
     private boolean playing;
+    private boolean blurEnabled = true;
     private SeekListener seekListener;
 
     private final ArrayList<StaticLayout> layouts = new ArrayList<>();
@@ -169,6 +170,13 @@ final class LyricsView extends View {
 
     void setSeekListener(SeekListener l) {
         seekListener = l;
+    }
+
+    void setBlurEnabled(boolean enabled) {
+        if (blurEnabled != enabled) {
+            blurEnabled = enabled;
+            invalidate();
+        }
     }
 
     void setLyrics(Lyrics.Result res) {
@@ -428,7 +436,7 @@ final class LyricsView extends View {
         int padX = Math.round(24 * d);
         int activeIdx = data.synced ? Lyrics.activeIndex(data, pos) : -1;
         boolean browsing = !autoFollow;
-        boolean blurSupported = Build.VERSION.SDK_INT >= 28; // Hardware Canvas supports BlurMaskFilter on text from API 28+
+        boolean blurSupported = blurEnabled && Build.VERSION.SDK_INT >= 28; // Hardware Canvas supports BlurMaskFilter on text from API 28+
 
         cv.save();
         cv.translate(padX + glowRoomPx, -scrollY);

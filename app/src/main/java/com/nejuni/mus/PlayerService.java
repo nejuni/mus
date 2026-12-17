@@ -87,6 +87,7 @@ public final class PlayerService extends Service {
                         pausedByFocus = true;
                         Player.paused = true;
                         Player.Track t = Player.cur();
+                        LastFmScrobbler.onPlaybackState(PlayerService.this, false, t, duration());
                         if (t != null) {
                             updateSession(t, false);
                             ensureForeground(t);
@@ -106,6 +107,7 @@ public final class PlayerService extends Service {
                         pausedByFocus = false;
                         Player.paused = false;
                         Player.Track t = Player.cur();
+                        LastFmScrobbler.onPlaybackState(PlayerService.this, true, t, duration());
                         if (t != null) {
                             updateSession(t, true);
                             ensureForeground(t);
@@ -134,6 +136,7 @@ public final class PlayerService extends Service {
         super.onCreate();
         inst = this;
         Player.bindContext(this);
+        LastFmScrobbler.init(this);
         nm = getSystemService(NotificationManager.class);
         am = getSystemService(AudioManager.class);
         NotificationChannel ch = new NotificationChannel(CH, "Playback", NotificationManager.IMPORTANCE_LOW);
@@ -202,7 +205,15 @@ public final class PlayerService extends Service {
     }
 
     @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        Player.stop();
+        stopSelf();
+        super.onTaskRemoved(rootIntent);
+    }
+
+    @Override
     public void onDestroy() {
+        LastFmScrobbler.onStop();
         h.removeCallbacksAndMessages(null);
         releasePlayer();
         unregisterNoisy();
@@ -294,6 +305,9 @@ public final class PlayerService extends Service {
                 applyPlayerVolume();
                 if (autoStart) {
                     p.start();
+                    LastFmScrobbler.onTrackStart(PlayerService.this, t, p.getDuration());
+                } else {
+                    LastFmScrobbler.onStop();
                 }
                 updateSession(t, autoStart);
                 ensureForeground(t);
@@ -385,6 +399,7 @@ public final class PlayerService extends Service {
         }
         pausedByFocus = false;
         Player.paused = p;
+        LastFmScrobbler.onPlaybackState(this, !p, t, duration());
         Player.restoredPosMs = position();
         Player.saveState();
         updateSession(t, !p);
@@ -393,6 +408,7 @@ public final class PlayerService extends Service {
     }
 
     void shutdown() {
+        LastFmScrobbler.onStop();
         stopping = true;
         h.removeCallbacks(sleepTick);
         releasePlayer();
@@ -549,7 +565,6 @@ public final class PlayerService extends Service {
                 .addAction(Player.paused ? action(R.drawable.ic_play, "Play", A_TOGGLE, 4)
                         : action(R.drawable.ic_pause, "Pause", A_TOGGLE, 4))
                 .addAction(action(R.drawable.ic_next, "Next", A_NEXT, 3))
-                .addAction(action(R.drawable.ic_stop, "Stop", A_STOP, 2))
                 .setStyle(new Notification.MediaStyle()
                         .setMediaSession(session.getSessionToken())
                         .setShowActionsInCompactView(0, 1, 2));

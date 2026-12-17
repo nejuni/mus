@@ -18,7 +18,8 @@ final class IconView extends View {
     static final int FOLDER = 0, PREV = 1, NEXT = 2, STOP = 3, BACK = 4, CLOSE = 5, DRAG = 6,
             PLAY = 7, PAUSE = 8, SHUFFLE = 9, REPEAT = 10, REPEAT_ONE = 11,
             LYRICS = 12, SLEEP = 13, VOL_LOW = 14, VOL_HIGH = 15, QUEUE = 16, PLUS = 17, CHECK = 18,
-            HEART = 19, HEART_FILLED = 20, INFO = 21, PLAYLIST_ADD = 22, EQ = 23;
+            HEART = 19, HEART_FILLED = 20, INFO = 21, PLAYLIST_ADD = 22, EQ = 23,
+            SETTINGS = 24, MORE = 25;
 
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint fillP = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -305,6 +306,26 @@ final class IconView extends View {
                 a.moveTo(ox + 18 * u, oy + 18 * u);
                 a.lineTo(ox + 18 * u, oy + 12.5f * u);
                 cv.drawPath(a, p);
+                break;
+            case SETTINGS:
+                float scx = ox + 12 * u, scy = oy + 12 * u;
+                cv.drawCircle(scx, scy, 3.1f * u, p);
+                cv.drawCircle(scx, scy, 6.8f * u, p);
+                for (int k = 0; k < 8; k++) {
+                    double ang = k * Math.PI / 4.0;
+                    float x1 = scx + (float) Math.cos(ang) * 6.8f * u;
+                    float y1 = scy + (float) Math.sin(ang) * 6.8f * u;
+                    float x2 = scx + (float) Math.cos(ang) * 9.3f * u;
+                    float y2 = scy + (float) Math.sin(ang) * 9.3f * u;
+                    a.moveTo(x1, y1);
+                    a.lineTo(x2, y2);
+                }
+                cv.drawPath(a, p);
+                break;
+            case MORE:
+                cv.drawCircle(ox + 12 * u, oy + 6.5f * u, 1.35f * u, fillP);
+                cv.drawCircle(ox + 12 * u, oy + 12 * u, 1.35f * u, fillP);
+                cv.drawCircle(ox + 12 * u, oy + 17.5f * u, 1.35f * u, fillP);
                 break;
             case BACK:
                 a.moveTo(ox + 15 * u, oy + 5 * u);

@@ -345,6 +345,7 @@ final class Player {
     }
 
     static void stop() {
+        LastFmScrobbler.onStop();
         active = false;
         paused = false;
         restoredPending = false;

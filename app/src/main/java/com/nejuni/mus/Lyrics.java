@@ -465,17 +465,29 @@ final class Lyrics {
         return uri == null ? null : CACHE.get(uri);
     }
 
+    static void invalidate(String uri) {
+        if (uri != null) CACHE.remove(uri);
+    }
+
+    static void putCache(String uri, Result res) {
+        if (uri != null && res != null) CACHE.put(uri, res);
+    }
+
     static Result load(Context ctx, String uriString, String lrcUriString) {
         if (uriString == null || uriString.isEmpty()) return Result.EMPTY;
         Result hit = CACHE.get(uriString);
         if (hit != null) return hit;
 
+        String embedded = readEmbedded(ctx, Uri.parse(uriString));
         String raw = null;
-        if (lrcUriString != null && !lrcUriString.isEmpty()) {
+        // Prefer embedded lyrics if tagged by Find Lyrics ([re:...]), otherwise .lrc sidecar first
+        if (embedded != null && embedded.trim().startsWith("[re:")) {
+            raw = embedded;
+        } else if (lrcUriString != null && !lrcUriString.isEmpty()) {
             raw = readTextUri(ctx, Uri.parse(lrcUriString));
         }
         if (raw == null || raw.trim().isEmpty()) {
-            raw = readEmbedded(ctx, Uri.parse(uriString));
+            raw = embedded;
         }
         Result res = raw == null ? Result.EMPTY : parse(raw);
         CACHE.put(uriString, res);
