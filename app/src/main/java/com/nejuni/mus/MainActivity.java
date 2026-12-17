@@ -2001,8 +2001,26 @@ public class MainActivity extends Activity {
         }
     }
 
+    // Close the soft keyboard + drop focus from the library search box (so it doesn't cover the player)
+    void hideKeyboardAndClearFocus() {
+        try {
+            View f = getCurrentFocus();
+            if (search != null && search.hasFocus()) search.clearFocus();
+            if (qSearch != null && qSearch.hasFocus()) qSearch.clearFocus();
+            if (f != null) f.clearFocus();
+            InputMethodManager im = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (im != null) {
+                View tok = f != null ? f : (search != null ? search : getWindow().getDecorView());
+                im.hideSoftInputFromWindow(tok.getWindowToken(), 0);
+                im.hideSoftInputFromWindow(getWindow().getDecorView().getWindowToken(), 0);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
     void openQueue(int initialPage) {
         if (Player.cur() == null) return;
+        hideKeyboardAndClearFocus();
         queueOpen = true;
         playerPage = initialPage;
         applyPlayerBodyHeight();
