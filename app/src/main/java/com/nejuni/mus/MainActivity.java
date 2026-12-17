@@ -75,15 +75,18 @@ public class MainActivity extends Activity {
     static final int FAV_COLOR = 0xFFFF6B6B;
 
     static final int BG = 0xFF121212, FG = 0xFFEEEEEE, DIM = 0xFF9E9E9E, ACC = 0xFF4FC3F7, CARD = 0xFF1E1E1E;
-    static final String[] TABS = {"ALBUMS", "ARTISTS", "SONGS", "PLAYLISTS"};
-    static final int[] TAB_ORDER = {2, 0, 1, 3};
-    static final String[] UNIT = {"albums", "artists", "songs", "playlists"};
+    static final String[] TABS = {"ALBUMS", "ARTISTS", "SONGS", "PLAYLISTS", "FOLDERS"};
+    static final int[] TAB_ORDER = {2, 0, 1, 3, 4};
+    // swipe sequence on the main screen: Player -> Folders -> Albums -> Artists -> Songs -> Playlists
+    static final int[] SWIPE_ORDER = {4, 0, 1, 2, 3};
+    static final String[] UNIT = {"albums", "artists", "songs", "playlists", "folders"};
 
     static final String[][] SORT_NAMES = {
             {"Name A\u2013Z", "Artist A\u2013Z", "Year (newest)", "Year (oldest)", "Most songs", "Longest", "Recently added"},
             {"Name A\u2013Z", "Most songs", "Most albums", "Longest total"},
             {"Title A\u2013Z", "Artist A\u2013Z", "Album (track order)", "Longest", "Shortest", "Largest file", "Recently added", "Year (newest)"},
-            {"Name A\u2013Z", "Newest", "Most songs", "Longest"}
+            {"Name A\u2013Z", "Newest", "Most songs", "Longest"},
+            {"Name A\u2013Z", "Most songs", "Longest total"}
     };
     static final String[][] SORT_SQL = {
             {"album COLLATE NOCASE",
@@ -108,7 +111,10 @@ public class MainActivity extends Activity {
             {"p.name COLLATE NOCASE",
                     "p.created_at DESC",
                     "cnt DESC, p.name COLLATE NOCASE",
-                    "dur DESC, p.name COLLATE NOCASE"}
+                    "dur DESC, p.name COLLATE NOCASE"},
+            {"folder COLLATE NOCASE",
+                    "COUNT(*) DESC, folder COLLATE NOCASE",
+                    "SUM(dur) DESC"}
     };
     static final String GROUP_ORDER = "album COLLATE NOCASE, akey, track, title COLLATE NOCASE";
 
@@ -117,7 +123,7 @@ public class MainActivity extends Activity {
     AudioManager am;
     Uri tree;
     int mode = 0;
-    final int[] sortIdx = new int[4];
+    final int[] sortIdx = new int[5];
     String fArtist, fAlbum, fAlbumName, fFolder, query = "";
     long fPlaylistId = -1;
     String fPlaylistName;
@@ -178,7 +184,7 @@ public class MainActivity extends Activity {
     }
 
     TextView statsTv, countTv, sortTv, chip, empty, clearBtn;
-    final TextView[] tabs = new TextView[4];
+    final TextView[] tabs = new TextView[5];
     EditText search;
     RefreshView refresh;
 
@@ -207,7 +213,7 @@ public class MainActivity extends Activity {
         SleepTimer.fadeOutEnabled = prefs.getBoolean("sleepFade", true);
         showTotalDuration = prefs.getBoolean("showTotalDur", false);
         lyricsBlurEnabled = prefs.getBoolean("lyricsBlur", true);
-        for (int i = 0; i < 4; i++) sortIdx[i] = prefs.getInt("sort" + i, 0);
+        for (int i = 0; i < 5; i++) sortIdx[i] = prefs.getInt("sort" + i, 0);
         String s = prefs.getString("tree", null);
         if (s != null) {
             Uri u = Uri.parse(s);
@@ -301,6 +307,72 @@ public class MainActivity extends Activity {
             return true;
         }
         return false;
+    }
+
+    void selectTab(final int idx) {
+        if (mode == idx) {
+            if (inPl() || fArtist != null || fAlbum != null || fFolder != null) {
+                clearFilters();
+            } else {
+                list.smoothScrollToPosition(0);
+            }
+            return;
+        }
+        if (fAlbum != null && (idx == 0 || idx == 1 || idx == 3)) {
+            fAlbum = null;
+            fAlbumName = null;
+        }
+        if (idx == 3) fFolder = null;
+        if (idx == 4) {
+            fFolder = null;
+            fArtist = null;
+            fAlbum = null;
+            fAlbumName = null;
+        }
+        if (inPl() && idx != 3) {
+            fPlaylistId = -1;
+            fPlaylistName = null;
+        }
+        if (idx == 2 && fAlbum == null && sortIdx[2] == 2 && !navStack.isEmpty()) {
+            sortIdx[2] = 0;
+        }
+        exitSelection();
+        mode = idx;
+        pendPos = 0;
+        pendOff = 0;
+        refreshUi();
+        reload();
+    }
+
+    void swipeMain(boolean forward) {
+        int pos = 0;
+        for (int i = 0; i < SWIPE_ORDER.length; i++) if (SWIPE_ORDER[i] == mode) pos = i;
+        int np = pos + (forward ? 1 : -1);
+        if (np < 0) {
+            if (Player.cur() != null) openQueue(PAGE_NOW);
+            return;
+        }
+        if (np >= SWIPE_ORDER.length) return;
+        selectTab(SWIPE_ORDER[np]);
+    }
+
+    final GestureDetector mainSwipe = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
+        @Override
+        public boolean onFling(MotionEvent e1, MotionEvent e2, float vx, float vy) {
+            if (e1 == null || e2 == null || queueOpen || settingsOpen || selecting) return false;
+            float dx = e2.getX() - e1.getX();
+            float dy = e2.getY() - e1.getY();
+            if (Math.abs(dx) > Math.abs(dy) * 1.8f && Math.abs(dx) > dp(90) && Math.abs(vx) > dp(300)) {
+                swipeMain(dx > 0);
+            }
+            return false;
+        }
+    });
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+        mainSwipe.onTouchEvent(ev);
+        return super.dispatchTouchEvent(ev);
     }
 
     void showFolderPicker() {
@@ -719,6 +791,10 @@ public class MainActivity extends Activity {
                         sql = "SELECT s._id,s.title,s.artist,s.album,s.dur,s.akey,s.track,s.year,s.doc,ps._id "
                                 + "FROM playlist_songs ps JOIN songs s ON s.doc=ps.doc "
                                 + "WHERE " + pw + " ORDER BY ps.pos ASC, ps._id ASC";
+                    } else if (m == 4) {
+                        String w = where(a, qa, qb, qf, qq);
+                        sql = "SELECT folder,COUNT(*),COUNT(DISTINCT akey),SUM(dur),MIN(akey) FROM songs WHERE " + w
+                                + " AND folder IS NOT NULL GROUP BY folder COLLATE NOCASE ORDER BY " + SORT_SQL[4][Math.min(sort, SORT_SQL[4].length - 1)];
                     } else if (m == 3) {
                         String qTrim = qq.trim().toLowerCase(Locale.ROOT);
                         boolean showFav = qTrim.isEmpty() || "favourites".contains(qTrim) || "favorites".contains(qTrim);
@@ -771,7 +847,7 @@ public class MainActivity extends Activity {
                                 c.close();
                                 return;
                             }
-                            int viewMode = (m == 3 && (qPid > 0 || qPid == FAV_PID)) ? 4 : m;
+                            int viewMode = m == 4 ? 5 : ((m == 3 && (qPid > 0 || qPid == FAV_PID)) ? 4 : m);
                             adapter.swap(c, viewMode);
                             list.setCb(viewMode == 4 && qPid > 0 && query.trim().isEmpty() && !selecting ? playlistDragCb : null);
                             updateInfo();
@@ -1160,7 +1236,7 @@ public class MainActivity extends Activity {
             playPlaylist(fPlaylistId, 0, 0);
             return;
         }
-        if (mode == 3 && !inPl()) {
+        if ((mode == 3 && !inPl()) || mode == 4) {
             return;
         }
         ArrayList<String> a = new ArrayList<>();
@@ -1469,7 +1545,7 @@ public class MainActivity extends Activity {
     }
 
     String rowSelectionKey(Cursor c, int viewMode) {
-        return viewMode == 0 ? c.getString(0) : Long.toString(c.getLong(0));
+        return (viewMode == 0 || viewMode == 5) ? c.getString(0) : Long.toString(c.getLong(0));
     }
 
     void updateSelectionUi() {
@@ -2040,9 +2116,13 @@ public class MainActivity extends Activity {
                 if (e1 == null || e2 == null) return false;
                 float dx = e2.getX() - e1.getX();
                 float dy = e2.getY() - e1.getY();
-                if (Math.abs(dx) > Math.abs(dy) * 1.2f && Math.abs(dx) > dp(42)) {
-                    if (dx < 0) Player.next();
-                    else Player.prev();
+                if (playerPage == PAGE_NOW && Math.abs(dx) > Math.abs(dy) * 1.2f && Math.abs(dx) > dp(42)) {
+                    if (dx < 0) {
+                        setPlayerPage(PAGE_QUEUE);
+                    } else {
+                        closeQueue();
+                        selectTab(4);
+                    }
                     return true;
                 }
                 if (dy > Math.abs(dx) * 1.2f && dy > dp(56)) {
@@ -2060,6 +2140,12 @@ public class MainActivity extends Activity {
         });
         // flexible space above the artwork block
         nowPane.addView(new View(this), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        nowPane.setOnTouchListener(new View.OnTouchListener() {
+            @Override
+            public boolean onTouch(View v, MotionEvent event) {
+                return artGestures.onTouchEvent(event);
+            }
+        });
         nowPane.addView(pArt, new LinearLayout.LayoutParams(artPx, artPx));
 
         pTitle = tv(20, FG, true);
@@ -2504,7 +2590,7 @@ public class MainActivity extends Activity {
         folderBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                showFolderPicker();
+                selectTab(4);
             }
         });
         top.addView(folderBtn, new LinearLayout.LayoutParams(dp(44), dp(44)));
@@ -2531,7 +2617,7 @@ public class MainActivity extends Activity {
         // tabs (tap active tab -> scroll smoothly to top)
         LinearLayout tabRow = new LinearLayout(this);
         tabRow.setOrientation(LinearLayout.HORIZONTAL);
-        for (int pos = 0; pos < 4; pos++) {
+        for (int pos = 0; pos < 5; pos++) {
             final int i = TAB_ORDER[pos];
             final int idx = i;
             TextView t = tv(12, DIM, true);
@@ -2541,32 +2627,7 @@ public class MainActivity extends Activity {
             t.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
-                    if (mode == idx) {
-                        if (inPl() || fArtist != null || fAlbum != null) {
-                            clearFilters();
-                        } else {
-                            list.smoothScrollToPosition(0);
-                        }
-                        return;
-                    }
-                    if (fAlbum != null && (idx == 0 || idx == 1 || idx == 3)) {
-                        fAlbum = null;
-                        fAlbumName = null;
-                    }
-                    if (idx == 3) fFolder = null;
-                    if (inPl() && idx != 3) {
-                        fPlaylistId = -1;
-                        fPlaylistName = null;
-                    }
-                    if (idx == 2 && fAlbum == null && sortIdx[2] == 2 && !navStack.isEmpty()) {
-                        sortIdx[2] = 0;
-                    }
-                    exitSelection();
-                    mode = idx;
-                    pendPos = 0;
-                    pendOff = 0;
-                    refreshUi();
-                    reload();
+                    selectTab(idx);
                 }
             });
             tabs[i] = t;
@@ -2722,6 +2783,19 @@ public class MainActivity extends Activity {
                     updateBack();
                     refreshUi();
                     reload();
+                } else if (vm == 5) {
+                    navStack.add(snapshot());
+                    fFolder = c.getString(0);
+                    fArtist = null;
+                    fAlbum = null;
+                    fAlbumName = null;
+                    mode = 2;
+                    if (sortIdx[2] == 2) sortIdx[2] = 0;
+                    pendPos = 0;
+                    pendOff = 0;
+                    updateBack();
+                    refreshUi();
+                    reload();
                 } else if (vm == 3) {
                     navStack.add(snapshot());
                     fPlaylistId = c.getLong(0);
@@ -2751,6 +2825,7 @@ public class MainActivity extends Activity {
                 }
                 if (vm == 0) showPlayMenu(0, c.getString(0), c.getString(1), -1);
                 else if (vm == 1) showPlayMenu(1, c.getString(0), c.getString(0), -1);
+                else if (vm == 5) return true;
                 else if (vm == 3) showPlayMenu(3, Long.toString(c.getLong(0)), c.getString(1), -1);
                 else if (vm == 4) showPlayMenu(4, Long.toString(c.getLong(0)), c.getString(1), c.getLong(9));
                 else showPlayMenu(2, Long.toString(c.getLong(0)), c.getString(1), -1);
@@ -3380,7 +3455,7 @@ public class MainActivity extends Activity {
     };
 
     void refreshUi() {
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 5; i++) {
             tabs[i].setTextColor(i == mode ? ACC : DIM);
             tabs[i].setPaintFlags(i == mode ? tabs[i].getPaintFlags() | Paint.UNDERLINE_TEXT_FLAG
                     : tabs[i].getPaintFlags() & ~Paint.UNDERLINE_TEXT_FLAG);
@@ -3392,7 +3467,7 @@ public class MainActivity extends Activity {
     void updateInfo() {
         boolean plRoot = mode == 3 && !inPl();
         boolean plDetail = mode == 3 && inPl();
-        playTv.setVisibility(plRoot ? View.GONE : View.VISIBLE);
+        playTv.setVisibility(plRoot || mode == 4 ? View.GONE : View.VISIBLE);
         if (plDetail && !isFavPl()) {
             sortTv.setText("Export .m3u");
         } else {
@@ -3523,6 +3598,14 @@ public class MainActivity extends Activity {
                 hd.r.setText(fmtTotal(c.getLong(5)));
                 ArtCache.load(hd.img, c.getString(0));
             } else if (m == 1) {
+                hd.rm.setVisibility(View.GONE);
+                hd.drag.setVisibility(View.GONE);
+                hd.r.setVisibility(View.VISIBLE);
+                hd.t1.setText(c.getString(0));
+                hd.t2.setText(plural(c.getLong(2), "album", "albums") + " \u00B7 " + plural(c.getLong(1), "song", "songs"));
+                hd.r.setText(fmtTotal(c.getLong(3)));
+                ArtCache.load(hd.img, c.getString(4));
+            } else if (m == 5) {
                 hd.rm.setVisibility(View.GONE);
                 hd.drag.setVisibility(View.GONE);
                 hd.r.setVisibility(View.VISIBLE);
