@@ -205,6 +205,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
+        initMainSwipe();
         ArtCache.init(this);
         LastFmScrobbler.init(this);
         db = Db.get(this);
@@ -356,7 +357,10 @@ public class MainActivity extends Activity {
         selectTab(SWIPE_ORDER[np]);
     }
 
-    final GestureDetector mainSwipe = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
+        GestureDetector mainSwipe;
+
+    void initMainSwipe() {
+        mainSwipe = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
         @Override
         public boolean onFling(MotionEvent e1, MotionEvent e2, float vx, float vy) {
             if (e1 == null || e2 == null || queueOpen || settingsOpen || selecting) return false;
@@ -368,10 +372,11 @@ public class MainActivity extends Activity {
             return false;
         }
     });
+    }
 
     @Override
     public boolean dispatchTouchEvent(MotionEvent ev) {
-        mainSwipe.onTouchEvent(ev);
+        if (mainSwipe != null) mainSwipe.onTouchEvent(ev);
         return super.dispatchTouchEvent(ev);
     }
 
