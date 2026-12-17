@@ -146,7 +146,7 @@ public class MainActivity extends Activity {
 
     // mini + Now Playing / Queue / Lyrics + Settings UI
     boolean started, queueOpen, settingsOpen, progTicking, showTotalDuration;
-    boolean lyricsBlurEnabled = true, showLyricPreviewEnabled = true;
+    boolean lyricsBlurEnabled = true;
     int playerPage = PAGE_NOW;
     int dragPos = -1;
     String miniKey, heroArtKey, lyricsLoadedUri;
@@ -158,7 +158,7 @@ public class MainActivity extends Activity {
     FrameLayout playerBody;
     ImageView miniArt, pArt, pStripArt;
     TextView miniTitle, miniSub, playTv, qCount, qTimeLeft, qTimeRight, qTrackPos;
-    TextView pPageTitle, pTitle, pArtist, pAlbum, pStripTitle, pStripSub, pLyricPreview, sleepBadgeTv, qUndoText;
+    TextView pPageTitle, pTitle, pArtist, pAlbum, pStripTitle, pStripSub, sleepBadgeTv, qUndoText;
     ProgressLine miniProg;
     SeekCapsule pSeek, pVolume;
     IconView miniFavBtn, miniToggleBtn, pPlayPauseBtn, pShuffleBtn, pRepeatBtn, pSleepBtn,
@@ -207,7 +207,6 @@ public class MainActivity extends Activity {
         SleepTimer.fadeOutEnabled = prefs.getBoolean("sleepFade", true);
         showTotalDuration = prefs.getBoolean("showTotalDur", false);
         lyricsBlurEnabled = prefs.getBoolean("lyricsBlur", true);
-        showLyricPreviewEnabled = prefs.getBoolean("showLyricPreview", true);
         for (int i = 0; i < 4; i++) sortIdx[i] = prefs.getInt("sort" + i, 0);
         String s = prefs.getString("tree", null);
         if (s != null) {
@@ -1627,7 +1626,7 @@ public class MainActivity extends Activity {
     void syncActionStates(Player.Track t) {
         syncFavButtons(t);
         if (pLyricsBtn != null) {
-            pLyricsBtn.setColor(playerPage == PAGE_LYRICS || !curLyrics.lines.isEmpty() ? ACC : IconView.ICON);
+            pLyricsBtn.setColor(playerPage == PAGE_LYRICS ? ACC : IconView.ICON);
         }
         if (pEqBtn != null) {
             pEqBtn.setColor(EqController.isEnabled(this) ? ACC : IconView.ICON);
@@ -1681,22 +1680,8 @@ public class MainActivity extends Activity {
 
     void updateLyricPreviewText(long posMs, Player.Track t) {
         if (t == null) return;
-        String lyricLine = showLyricPreviewEnabled ? Lyrics.activePreview(curLyrics, posMs) : null;
-        if (lyricLine != null && !lyricLine.isEmpty()) {
-            miniSub.setText("\u266A " + lyricLine);
-            miniSub.setTextColor(ACC);
-            if (pLyricPreview != null) {
-                pLyricPreview.setText("\u266A " + lyricLine);
-                pLyricPreview.setTextColor(ACC);
-                pLyricPreview.setVisibility(playerPage == PAGE_NOW ? View.VISIBLE : View.GONE);
-            }
-        } else {
-            miniSub.setText(t.artist);
-            miniSub.setTextColor(DIM);
-            if (pLyricPreview != null) {
-                pLyricPreview.setVisibility(View.GONE);
-            }
-        }
+        miniSub.setText(t.artist);
+        miniSub.setTextColor(DIM);
     }
 
     final Runnable uiRun = new Runnable() {
@@ -1845,9 +1830,8 @@ public class MainActivity extends Activity {
         }
         if (pQueueBtn != null) pQueueBtn.setColor(playerPage == PAGE_QUEUE ? ACC : IconView.ICON);
         if (pLyricsBtn != null) {
-            pLyricsBtn.setColor(playerPage == PAGE_LYRICS || !curLyrics.lines.isEmpty() ? ACC : IconView.ICON);
+            pLyricsBtn.setColor(playerPage == PAGE_LYRICS ? ACC : IconView.ICON);
         }
-        if (pLyricPreview != null) updateLyricPreviewText(Player.position(), Player.cur());
         if (playerPage == PAGE_LYRICS && lyricsView != null) {
             lyricsView.updatePlayback(Player.position(), !Player.paused);
         }
@@ -2074,6 +2058,8 @@ public class MainActivity extends Activity {
                 return artGestures.onTouchEvent(event);
             }
         });
+        // flexible space above the artwork block
+        nowPane.addView(new View(this), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
         nowPane.addView(pArt, new LinearLayout.LayoutParams(artPx, artPx));
 
         pTitle = tv(20, FG, true);
@@ -2100,22 +2086,15 @@ public class MainActivity extends Activity {
         alLp.topMargin = dp(2);
         nowPane.addView(pAlbum, alLp);
 
-        pLyricPreview = tv(12, ACC, false);
-        pLyricPreview.setGravity(Gravity.CENTER_HORIZONTAL);
-        pLyricPreview.setSingleLine(true);
-        pLyricPreview.setEllipsize(TextUtils.TruncateAt.END);
-        pLyricPreview.setVisibility(View.GONE);
-        pLyricPreview.setOnClickListener(v -> setPlayerPage(PAGE_LYRICS));
-        LinearLayout.LayoutParams lpLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lpLp.topMargin = dp(8);
-        nowPane.addView(pLyricPreview, lpLp);
+        // flexible space below the artwork block so the action row hugs the seekbar
+        nowPane.addView(new View(this), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
 
         // Action Row: Favourite | Queue | Add to Playlist | More (Three dots -> Find Lyrics + Song Info + EQ)
         LinearLayout actRow = new LinearLayout(this);
         actRow.setOrientation(LinearLayout.HORIZONTAL);
         actRow.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams actRowLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        actRowLp.topMargin = dp(14);
+        actRowLp.topMargin = dp(4);
 
         pFavBtn = ctl("Favourite", IconView.HEART, 1.0f, v -> toggleCurrentFav());
         pQueueBtn = ctl("Queue", IconView.QUEUE, 1.0f, v -> setPlayerPage(PAGE_QUEUE));
@@ -3100,13 +3079,6 @@ public class MainActivity extends Activity {
                     lyricsBlurEnabled = checked;
                     prefs.edit().putBoolean("lyricsBlur", checked).apply();
                     if (lyricsView != null) lyricsView.setBlurEnabled(checked);
-                }));
-        settingsContent.addView(settingsSwitchRow("Show live lyric preview",
-                "Display current lyric line below album on Now Playing",
-                showLyricPreviewEnabled, checked -> {
-                    showLyricPreviewEnabled = checked;
-                    prefs.edit().putBoolean("showLyricPreview", checked).apply();
-                    updateLyricPreviewText(Player.position(), Player.cur());
                 }));
 
         // ---- Last.fm Scrobbling section ----
