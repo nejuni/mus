@@ -2092,7 +2092,7 @@ public class MainActivity extends Activity {
         nowPane = new LinearLayout(this);
         nowPane.setOrientation(LinearLayout.VERTICAL);
         nowPane.setGravity(Gravity.CENTER_HORIZONTAL | Gravity.CENTER_VERTICAL);
-        nowPane.setPadding(dp(24), dp(4), dp(24), dp(6));
+        nowPane.setPadding(dp(16), dp(4), dp(16), dp(6));
 
         int screenW = getResources().getDisplayMetrics().widthPixels;
         int screenH = getResources().getDisplayMetrics().heightPixels;
@@ -2143,8 +2143,6 @@ public class MainActivity extends Activity {
                 return artGestures.onTouchEvent(event);
             }
         });
-        // flexible space above the artwork block
-        nowPane.addView(new View(this), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
         nowPane.setOnTouchListener(new View.OnTouchListener() {
             @Override
             public boolean onTouch(View v, MotionEvent event) {
@@ -2177,15 +2175,12 @@ public class MainActivity extends Activity {
         alLp.topMargin = dp(2);
         nowPane.addView(pAlbum, alLp);
 
-        // flexible space below the artwork block so the action row hugs the seekbar
-        nowPane.addView(new View(this), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
-
         // Action Row: Favourite | Queue | Add to Playlist | More (Three dots -> Find Lyrics + Song Info + EQ)
         LinearLayout actRow = new LinearLayout(this);
         actRow.setOrientation(LinearLayout.HORIZONTAL);
         actRow.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams actRowLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        actRowLp.topMargin = dp(4);
+        actRowLp.topMargin = dp(12);
 
         pFavBtn = ctl("Favourite", IconView.HEART, 1.0f, v -> toggleCurrentFav());
         pQueueBtn = ctl("Queue", IconView.QUEUE, 1.0f, v -> setPlayerPage(PAGE_QUEUE));
@@ -2200,6 +2195,33 @@ public class MainActivity extends Activity {
             actRow.addView(btn, blp);
         }
         nowPane.addView(actRow, actRowLp);
+        // no dead space: the artwork grows to take whatever height the text and actions leave over
+        nowPane.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override
+            public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                int w = nowPane.getWidth() - nowPane.getPaddingLeft() - nowPane.getPaddingRight();
+                int hh = nowPane.getHeight() - nowPane.getPaddingTop() - nowPane.getPaddingBottom();
+                if (w <= 0 || hh <= 0) return;
+                int other = 0;
+                for (int i = 0; i < nowPane.getChildCount(); i++) {
+                    View ch = nowPane.getChildAt(i);
+                    if (ch == pArt) continue;
+                    ViewGroup.LayoutParams lp = ch.getLayoutParams();
+                    int mg = 0;
+                    if (lp instanceof ViewGroup.MarginLayoutParams) {
+                        mg = ((ViewGroup.MarginLayoutParams) lp).topMargin + ((ViewGroup.MarginLayoutParams) lp).bottomMargin;
+                    }
+                    if (ch.getVisibility() != View.GONE) other += ch.getMeasuredHeight() + mg;
+                }
+                int size = Math.max(dp(185), Math.min(w, hh - other - dp(4)));
+                ViewGroup.LayoutParams ap = pArt.getLayoutParams();
+                if (Math.abs(ap.width - size) > 1 || Math.abs(ap.height - size) > 1) {
+                    ap.width = size;
+                    ap.height = size;
+                    pArt.setLayoutParams(ap);
+                }
+            }
+        });
         playerBody.addView(nowPane, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         // 2) PAGE_QUEUE: qPane holds qSubHead + DragList + qUndoBar
