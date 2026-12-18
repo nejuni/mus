@@ -2674,6 +2674,8 @@ public class MainActivity extends Activity {
         // extra room under the header (cancelled by the negative margin, so nothing else moves) lets the Lyrics song strip
         // sit lower, midway between the top of the screen and where the lyrics start
         qHeadFrame.setPadding(0, 0, 0, dp(LY_STRIP_DROP));
+        qHeadFrame.setClipToPadding(false);   // otherwise the padding clips the lowered strip
+        qHeadFrame.setClipChildren(false);
         LinearLayout.LayoutParams hfLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         hfLp.bottomMargin = -dp(LY_STRIP_DROP);
         qMain.addView(qHeadFrame, hfLp);
