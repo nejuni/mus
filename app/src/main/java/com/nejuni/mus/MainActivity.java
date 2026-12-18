@@ -211,6 +211,7 @@ public class MainActivity extends Activity {
     boolean lyShown = true;
     int lyPrevPage = -1;
     static final long LY_HIDE_MS = 3000L;
+    static final int LY_STRIP_DROP = 28;   // dp the Lyrics song strip sits below the very top
     final Runnable lyHideRun = new Runnable() {
         @Override
         public void run() {
@@ -2670,7 +2671,12 @@ public class MainActivity extends Activity {
         // (the equalizer button now lives in the Now Playing action row, before the three dots)
         qHeadFrame = new FrameLayout(this);
         qHeadFrame.addView(head, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        qMain.addView(qHeadFrame, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        // extra room under the header (cancelled by the negative margin, so nothing else moves) lets the Lyrics song strip
+        // sit lower, midway between the top of the screen and where the lyrics start
+        qHeadFrame.setPadding(0, 0, 0, dp(LY_STRIP_DROP));
+        LinearLayout.LayoutParams hfLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hfLp.bottomMargin = -dp(LY_STRIP_DROP);
+        qMain.addView(qHeadFrame, hfLp);
 
         // ---- Middle switchable body: PAGE_NOW / PAGE_QUEUE / PAGE_LYRICS ----
         playerBody = new FrameLayout(this);
@@ -3006,6 +3012,7 @@ public class MainActivity extends Activity {
         strip.addView(pStripFavBtn, new LinearLayout.LayoutParams(dp(38), dp(38)));
         // the song strip lives in the (empty) top bar on the Lyrics page; the header keeps its height, so nothing else moves
         strip.setVisibility(View.GONE);
+        strip.setTranslationY(dp(LY_STRIP_DROP));
         qHeadFrame.addView(strip, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         lyricsView = new LyricsView(this);
