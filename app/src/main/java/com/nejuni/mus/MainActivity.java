@@ -204,7 +204,7 @@ public class MainActivity extends Activity {
     final IconView[] tabs = new IconView[5];
     IconView plTab, qTab;
     LinearLayout dockBar;   // the single bottom dock, pinned in the outer frame (never slides with the pages)
-    View playerFiller;
+    View playerFiller, playerGap;
     IconView searchFab;
     View searchBar;
     EditText search;
@@ -2239,13 +2239,30 @@ public class MainActivity extends Activity {
     // seekbar / play-pause row / volume bar sit at the exact same spot on every page (pinned above the dock).
     void applyPlayerBodyHeight() {
         if (playerBody == null || !(playerBody.getLayoutParams() instanceof LinearLayout.LayoutParams)) return;
-        LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) playerBody.getLayoutParams();
         if (playerFiller != null) playerFiller.setVisibility(View.GONE);
-        if (lp.height != 0 || lp.weight != 1f) {
-            lp.height = 0;
-            lp.weight = 1f;
+        boolean now = playerPage == PAGE_NOW;
+        // Now Playing: body only as tall as its content, the seekbar + play/pause row follow right under the icon
+        // row, and the volume bar stays at the bottom. Queue / Lyrics: body fills, controls pinned above the dock.
+        LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) playerBody.getLayoutParams();
+        int bh = now ? ViewGroup.LayoutParams.WRAP_CONTENT : 0;
+        float bw = now ? 0f : 1f;
+        if (lp.height != bh || lp.weight != bw) {
+            lp.height = bh;
+            lp.weight = bw;
             playerBody.setLayoutParams(lp);
         }
+        if (playerBottom != null && playerBottom.getLayoutParams() instanceof LinearLayout.LayoutParams) {
+            LinearLayout.LayoutParams blp = (LinearLayout.LayoutParams) playerBottom.getLayoutParams();
+            int ph = now ? 0 : ViewGroup.LayoutParams.WRAP_CONTENT;
+            float pw = now ? 1f : 0f;
+            if (blp.height != ph || blp.weight != pw) {
+                blp.height = ph;
+                blp.weight = pw;
+                playerBottom.setLayoutParams(blp);
+            }
+            playerBottom.setPadding(dp(20), now ? dp(16) : dp(6), dp(20), dp(6));
+        }
+        if (playerGap != null) playerGap.setVisibility(now ? View.VISIBLE : View.GONE);
     }
 
     void syncPlayerPageUi() {
@@ -2910,7 +2927,7 @@ public class MainActivity extends Activity {
             }
         });
         times.addView(qTimeLeft, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        times.addView(qTrackPos, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        // (the "1 / 1" track counter is no longer shown; qTrackPos stays unattached)
         qTimeRight.setGravity(Gravity.END);
         times.addView(qTimeRight, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         bottom.addView(times, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -2953,6 +2970,12 @@ public class MainActivity extends Activity {
         ctr.addView(sleepWrap, new LinearLayout.LayoutParams(0, dp(48), 1));
 
         bottom.addView(ctr, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // Now Playing only: absorbs the spare height between play/pause and the volume bar, so the seekbar and
+        // play/pause row sit right under the icon row while the volume bar stays pinned above the dock
+        playerGap = new View(this);
+        bottom.addView(playerGap, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        playerGap.setVisibility(View.GONE);
 
         // Volume Bar IN LAST (matches juni-font VolumeRow: low speaker | capsule slider | high speaker)
         LinearLayout volRow = new LinearLayout(this);
