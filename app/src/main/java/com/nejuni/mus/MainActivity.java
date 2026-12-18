@@ -204,7 +204,7 @@ public class MainActivity extends Activity {
     final IconView[] tabs = new IconView[5];
     IconView plTab, qTab;
     LinearLayout dockBar;   // the single bottom dock, pinned in the outer frame (never slides with the pages)
-    View playerFiller, playerGap;
+    View playerFiller, playerGap, playerGap2;
     IconView searchFab;
     View searchBar;
     EditText search;
@@ -2263,6 +2263,7 @@ public class MainActivity extends Activity {
             playerBottom.setPadding(dp(20), now ? dp(16) : dp(6), dp(20), dp(6));
         }
         if (playerGap != null) playerGap.setVisibility(now ? View.VISIBLE : View.GONE);
+        if (playerGap2 != null) playerGap2.setVisibility(now ? View.VISIBLE : View.GONE);
     }
 
     void syncPlayerPageUi() {
@@ -3009,6 +3010,11 @@ public class MainActivity extends Activity {
                 new LinearLayout.LayoutParams(dp(26), dp(28)));
         LinearLayout.LayoutParams volRowLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         bottom.addView(volRow, volRowLp);
+
+        // Now Playing only: second spacer under the volume bar, so it sits centred between play/pause and the dock
+        playerGap2 = new View(this);
+        bottom.addView(playerGap2, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        playerGap2.setVisibility(View.GONE);
 
         queueView.addView(bottom);
 
