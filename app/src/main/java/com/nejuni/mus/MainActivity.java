@@ -179,7 +179,7 @@ public class MainActivity extends Activity {
     SeekCapsule pSeek, pVolume;
     View playerBottom;
     IconView pPlayPauseBtn, pShuffleBtn, pRepeatBtn, pSleepBtn,
-            pFavBtn, pStripFavBtn, pQueueBtn, pLyricsBtn, pMoreBtn, pAddPlBtn, pEqBtn;
+            pFavBtn, pStripFavBtn, pStripShuffleBtn, pQueueBtn, pLyricsBtn, pMoreBtn, pAddPlBtn, pEqBtn;
     DragList qList, list;
     LyricsView lyricsView;
     QAdapter qAdapter;
@@ -1665,10 +1665,9 @@ public class MainActivity extends Activity {
     void toggleCurrentFav() {
         Player.Track t = Player.cur();
         if (t == null || t.doc == null || t.doc.isEmpty()) return;
-        boolean fav = Db.toggleFav(db, t.doc);
+        Db.toggleFav(db, t.doc);
         syncFavButtons(t);
         if (isFavPl() || (mode == 3 && !inPl())) reload();
-        Toast.makeText(this, fav ? "Added to Favourites" : "Removed from Favourites", Toast.LENGTH_SHORT).show();
     }
 
     void showPlayMenu(final int m, final String key, final String name, final long plRowId) {
@@ -1773,9 +1772,8 @@ public class MainActivity extends Activity {
                         resolveDocsFor("_id=?", new String[]{key}, "_id", MainActivity.this::showPlaylistPicker);
                     } else if (which == 3) {
                         if (songDoc != null) {
-                            boolean nowFav = Db.toggleFav(db, songDoc);
+                            Db.toggleFav(db, songDoc);
                             syncFavButtons(Player.cur());
-                            Toast.makeText(MainActivity.this, nowFav ? "Added to Favourites" : "Removed from Favourites", Toast.LENGTH_SHORT).show();
                         }
                     } else {
                         playSql("_id=?", new String[]{key}, "_id", which, 0);
@@ -2003,8 +2001,8 @@ public class MainActivity extends Activity {
 
     void syncFavButtons(Player.Track t) {
         boolean fav = t != null && t.doc != null && Db.isFav(db, t.doc);
-        int icon = fav ? IconView.HEART_FILLED : IconView.HEART;
-        int col = fav ? FAV_COLOR : IconView.ICON;
+        int icon = fav ? IconView.STAR_FILLED : IconView.STAR;
+        int col = fav ? ACC : IconView.ICON;
         if (pFavBtn != null) pFavBtn.setType(icon).setColor(col);
         if (pStripFavBtn != null) pStripFavBtn.setType(icon).setColor(col);
     }
@@ -2100,6 +2098,9 @@ public class MainActivity extends Activity {
             }
             if (pShuffleBtn != null) {
                 pShuffleBtn.setColor(Player.shuffle ? ACC : IconView.ICON);
+            }
+            if (pStripShuffleBtn != null) {
+                pStripShuffleBtn.setColor(Player.shuffle ? ACC : IconView.ICON);
             }
             if (pRepeatBtn != null) {
                 pRepeatBtn.setType(Player.repeat == Player.REPEAT_ONE ? IconView.REPEAT_ONE : IconView.REPEAT);
@@ -2535,7 +2536,7 @@ public class MainActivity extends Activity {
         actRow.setOrientation(LinearLayout.HORIZONTAL);
         actRow.setGravity(Gravity.CENTER);
 
-        pFavBtn = ctl("Favourite", IconView.HEART, 1.0f, v -> toggleCurrentFav());
+        pFavBtn = ctl("Favourite", IconView.STAR, 1.0f, v -> toggleCurrentFav());
         pQueueBtn = ctl("Queue", IconView.QUEUE, 1.0f, v -> setPlayerPage(PAGE_QUEUE));   // not shown here; kept for state updates
         pAddPlBtn = ctl("Add to playlist", IconView.PLAYLIST_ADD, 1.0f, v -> {
             Player.Track tr = Player.cur();
@@ -2768,10 +2769,10 @@ public class MainActivity extends Activity {
         scl.leftMargin = dp(12);
         strip.addView(stripCol, scl);
 
-        pStripFavBtn = ctl("Favourite", IconView.HEART, 0.9f, v -> toggleCurrentFav());
+        pStripFavBtn = ctl("Favourite", IconView.STAR, 0.9f, v -> toggleCurrentFav());
         strip.addView(pStripFavBtn, new LinearLayout.LayoutParams(dp(38), dp(38)));
-        strip.addView(ctl("Queue", IconView.QUEUE, 0.9f, v -> setPlayerPage(PAGE_QUEUE)),
-                new LinearLayout.LayoutParams(dp(38), dp(38)));
+        pStripShuffleBtn = ctl("Shuffle", IconView.SHUFFLE, 0.9f, v -> Player.toggleShuffle());
+        strip.addView(pStripShuffleBtn, new LinearLayout.LayoutParams(dp(38), dp(38)));
         lyricsPane.addView(strip);
 
         lyricsView = new LyricsView(this);
