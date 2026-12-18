@@ -2820,7 +2820,7 @@ public class MainActivity extends Activity {
         LinearLayout strip = new LinearLayout(this);
         strip.setOrientation(LinearLayout.HORIZONTAL);
         strip.setGravity(Gravity.CENTER_VERTICAL);
-        strip.setPadding(dp(18), dp(4), dp(10), dp(6));
+        strip.setPadding(dp(34), dp(4), dp(10), dp(6));   // 34dp = lyrics text inset (24dp pad + 10dp glow room), so the art lines up with the lyrics
         pStripArt = new ImageView(this);
         pStripArt.setScaleType(ImageView.ScaleType.CENTER_CROP);
         pStripArt.setBackgroundColor(0xFF2A2A2A);
