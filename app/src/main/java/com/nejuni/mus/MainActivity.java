@@ -203,9 +203,10 @@ public class MainActivity extends Activity {
     TextView statsTv, countTv, sortTv, chip, empty, clearBtn;
     final IconView[] tabs = new IconView[5];
     IconView plTab, qTab;
+    FrameLayout qHeadFrame;
     FrameLayout qStack;            // player page stack: [lyrics layer + scrims] under [qMain controls]
     LinearLayout qMain;            // header + body + transport deck (transparent, above the lyrics layer)
-    View lyTopScrim, lyBotScrim;
+    View lyTopScrim, lyBotScrim, lyTopSolid, lyBotSolid;
     LinearLayout lyStrip;
     boolean lyShown = true;
     int lyPrevPage = -1;
@@ -2298,6 +2299,13 @@ public class MainActivity extends Activity {
             pPageTitle.setVisibility(playerPage == PAGE_LYRICS ? View.INVISIBLE : View.VISIBLE);   // empty top bar on Lyrics
         }
         if (lyricsView != null) lyricsView.setVisibility(playerPage == PAGE_LYRICS ? View.VISIBLE : View.GONE);
+        if (lyStrip != null) lyStrip.setVisibility(playerPage == PAGE_LYRICS ? (lyShown ? View.VISIBLE : View.INVISIBLE) : View.GONE);
+        if (playerPage == PAGE_LYRICS && qStack != null) qStack.post(new Runnable() {
+            @Override
+            public void run() {
+                positionLyricsScrims();
+            }
+        });
         if (playerPage != lyPrevPage) {
             lyPrevPage = playerPage;
             if (playerPage == PAGE_LYRICS) lyricsChromeStart();
@@ -2408,6 +2416,7 @@ public class MainActivity extends Activity {
             v.setAlpha(1f);
             boolean scrim = v == lyTopScrim || v == lyBotScrim;
             if (scrim) v.setVisibility(onLyrics ? View.VISIBLE : View.GONE);
+            else if (v == lyStrip) v.setVisibility(onLyrics ? View.VISIBLE : View.GONE);
             else if (v == playerBottom) v.setVisibility(playerPage == PAGE_QUEUE ? View.GONE : View.VISIBLE);
             else v.setVisibility(View.VISIBLE);
         }
@@ -2448,24 +2457,23 @@ public class MainActivity extends Activity {
 
     // soft fades under the strip and above the deck, sized to the real positions of those controls
     void positionLyricsScrims() {
-        if (lyTopScrim == null || lyBotScrim == null || lyStrip == null || playerBottom == null || queueView == null) return;
-        if (queueView.getHeight() <= 0 || lyStrip.getHeight() <= 0) return;
+        if (lyTopSolid == null || lyBotSolid == null || lyStrip == null || playerBottom == null || queueView == null) return;
+        if (queueView.getHeight() <= 0 || lyStrip.getHeight() <= 0 || playerBottom.getHeight() <= 0) return;
         int[] q = new int[2], s = new int[2], b = new int[2];
         queueView.getLocationInWindow(q);
         lyStrip.getLocationInWindow(s);
         playerBottom.getLocationInWindow(b);
-        int topH = Math.max(dp(60), s[1] - q[1] + lyStrip.getHeight() + dp(36));
-        int botTop = Math.max(0, b[1] - q[1] - dp(36));
-        int botH = Math.max(dp(80), queueView.getHeight() - botTop);
-        FrameLayout.LayoutParams tl = (FrameLayout.LayoutParams) lyTopScrim.getLayoutParams();
+        int topH = Math.max(dp(40), s[1] - q[1] + lyStrip.getHeight());
+        int botH = Math.max(dp(60), queueView.getHeight() - (b[1] - q[1]));
+        ViewGroup.LayoutParams tl = lyTopSolid.getLayoutParams();
         if (tl.height != topH) {
             tl.height = topH;
-            lyTopScrim.setLayoutParams(tl);
+            lyTopSolid.setLayoutParams(tl);
         }
-        FrameLayout.LayoutParams bl = (FrameLayout.LayoutParams) lyBotScrim.getLayoutParams();
+        ViewGroup.LayoutParams bl = lyBotSolid.getLayoutParams();
         if (bl.height != botH) {
             bl.height = botH;
-            lyBotScrim.setLayoutParams(bl);
+            lyBotSolid.setLayoutParams(bl);
         }
     }
 
@@ -2660,7 +2668,9 @@ public class MainActivity extends Activity {
         pEqBtn = ctl("Equalizer", IconView.EQ, 0.95f, v -> EqController.showDialog(MainActivity.this,
                 () -> syncActionStates(Player.cur())));
         // (the equalizer button now lives in the Now Playing action row, before the three dots)
-        qMain.addView(head);
+        qHeadFrame = new FrameLayout(this);
+        qHeadFrame.addView(head, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        qMain.addView(qHeadFrame, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         // ---- Middle switchable body: PAGE_NOW / PAGE_QUEUE / PAGE_LYRICS ----
         playerBody = new FrameLayout(this);
@@ -2986,7 +2996,9 @@ public class MainActivity extends Activity {
 
         pStripFavBtn = ctl("Favourite", IconView.STAR, 0.9f, v -> toggleCurrentFav());
         strip.addView(pStripFavBtn, new LinearLayout.LayoutParams(dp(38), dp(38)));
-        lyricsPane.addView(strip);
+        // the song strip lives in the (empty) top bar on the Lyrics page; the header keeps its height, so nothing else moves
+        strip.setVisibility(View.GONE);
+        qHeadFrame.addView(strip, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         lyricsView = new LyricsView(this);
         lyricsView.setBlurEnabled(lyricsBlurEnabled);
@@ -3147,16 +3159,29 @@ public class MainActivity extends Activity {
 
         // Lyrics layer: full-height lyrics under the (fading) controls, so hiding / showing them never moves the text
         qStack.addView(lyricsView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        lyTopScrim = new View(this);
-        lyTopScrim.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{BG, BG, 0x00121212}));
-        lyTopScrim.setVisibility(View.GONE);
-        qStack.addView(lyTopScrim, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(140), Gravity.TOP));
-        lyBotScrim = new View(this);
-        lyBotScrim.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{0x00121212, BG, BG}));
-        lyBotScrim.setVisibility(View.GONE);
-        qStack.addView(lyBotScrim, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(300), Gravity.BOTTOM));
+        final int FADE = dp(28);
+        LinearLayout topS = new LinearLayout(this);
+        topS.setOrientation(LinearLayout.VERTICAL);
+        lyTopSolid = new View(this);
+        lyTopSolid.setBackgroundColor(BG);
+        topS.addView(lyTopSolid, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(70)));
+        View topFade = new View(this);
+        topFade.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{BG, 0x00121212}));
+        topS.addView(topFade, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, FADE));
+        topS.setVisibility(View.GONE);
+        lyTopScrim = topS;
+        qStack.addView(topS, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
+        LinearLayout botS = new LinearLayout(this);
+        botS.setOrientation(LinearLayout.VERTICAL);
+        View botFade = new View(this);
+        botFade.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0x00121212, BG}));
+        botS.addView(botFade, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, FADE));
+        lyBotSolid = new View(this);
+        lyBotSolid.setBackgroundColor(BG);
+        botS.addView(lyBotSolid, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(260)));
+        botS.setVisibility(View.GONE);
+        lyBotScrim = botS;
+        qStack.addView(botS, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
         qStack.addView(qMain, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         qMain.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
             @Override
