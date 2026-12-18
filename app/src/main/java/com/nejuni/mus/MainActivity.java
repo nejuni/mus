@@ -181,8 +181,7 @@ public class MainActivity extends Activity {
     IconView pPlayPauseBtn, pShuffleBtn, pRepeatBtn, pSleepBtn,
             pFavBtn, pStripFavBtn, pQueueBtn, pLyricsBtn, pMoreBtn, pAddPlBtn, pEqBtn;
     DragList qList, list;
-    LyricsView lyricsView, peekLyrics;
-    LinearLayout peekCard;
+    LyricsView lyricsView;
     QAdapter qAdapter;
     EditText qSearch;
     View qSearchBar;
@@ -2029,7 +2028,6 @@ public class MainActivity extends Activity {
             lyricsLoadedUri = null;
             curLyrics = Lyrics.Result.EMPTY;
             if (lyricsView != null) lyricsView.setLyrics(Lyrics.Result.EMPTY);
-            if (peekLyrics != null) peekLyrics.setLyrics(Lyrics.Result.EMPTY);
             return;
         }
         if (t.uri.equals(lyricsLoadedUri)) return;
@@ -2038,16 +2036,11 @@ public class MainActivity extends Activity {
         if (hit != null) {
             curLyrics = hit;
             if (lyricsView != null) lyricsView.setLyrics(hit);
-            if (peekLyrics != null) {
-                peekLyrics.setLyrics(hit);
-                peekLyrics.updatePlayback(Player.position(), !Player.paused);
-            }
             syncActionStates(t);
             return;
         }
         curLyrics = Lyrics.Result.EMPTY;
         if (lyricsView != null) lyricsView.setLyrics(Lyrics.Result.EMPTY);
-        if (peekLyrics != null) peekLyrics.setLyrics(Lyrics.Result.EMPTY);
         final String targetUri = t.uri;
         final String lrcUri = t.lrcUri;
         lyricsEx.execute(new Runnable() {
@@ -2062,10 +2055,6 @@ public class MainActivity extends Activity {
                         if (lyricsView != null) {
                             lyricsView.setLyrics(loaded);
                             lyricsView.updatePlayback(Player.position(), !Player.paused);
-                        }
-                        if (peekLyrics != null) {
-                            peekLyrics.setLyrics(loaded);
-                            peekLyrics.updatePlayback(Player.position(), !Player.paused);
                         }
                         syncActionStates(Player.cur());
                     }
@@ -2170,9 +2159,6 @@ public class MainActivity extends Activity {
                 if (lyricsView != null && playerPage == PAGE_LYRICS) {
                     lyricsView.updatePlayback(p, !Player.paused);
                 }
-                if (peekLyrics != null && playerPage == PAGE_NOW) {
-                    peekLyrics.updatePlayback(p, !Player.paused);
-                }
                 if (sleepBadgeTv != null) {
                     String st = SleepTimer.statusText();
                     if (st != null) sleepBadgeTv.setText(st);
@@ -2232,9 +2218,6 @@ public class MainActivity extends Activity {
         }
         if (playerPage == PAGE_LYRICS && lyricsView != null) {
             lyricsView.updatePlayback(Player.position(), !Player.paused);
-        }
-        if (playerPage == PAGE_NOW && peekLyrics != null) {
-            peekLyrics.updatePlayback(Player.position(), !Player.paused);
         }
     }
 
@@ -2460,9 +2443,6 @@ public class MainActivity extends Activity {
         pPageTitle.setPadding(dp(6), dp(8), dp(6), dp(8));
         head.addView(pPageTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
 
-        pMoreBtn = ctl("More options", IconView.MORE, 0.95f, v -> showNowPlayingMoreMenu());
-        head.addView(pMoreBtn, new LinearLayout.LayoutParams(dp(42), dp(42)));
-
         pEqBtn = ctl("Equalizer", IconView.EQ, 0.95f, v -> EqController.showDialog(MainActivity.this,
                 () -> syncActionStates(Player.cur())));
         head.addView(pEqBtn, new LinearLayout.LayoutParams(dp(42), dp(42)));
@@ -2549,40 +2529,30 @@ public class MainActivity extends Activity {
         alLp.topMargin = dp(2);
         nowPane.addView(pAlbum, alLp);
 
-        // Action Row: Favourite | Queue | Add to Playlist | More (Three dots -> Embed Lyrics + Song Info + EQ)
+        // Action row (centred in the free space under the song info):
+        // Favourite | Add to playlist | Shuffle | Repeat | More (Embed lyrics, Song info, Equalizer, Settings)
         LinearLayout actRow = new LinearLayout(this);
         actRow.setOrientation(LinearLayout.HORIZONTAL);
         actRow.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams actRowLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        actRowLp.topMargin = dp(12);
 
         pFavBtn = ctl("Favourite", IconView.HEART, 1.0f, v -> toggleCurrentFav());
-        pQueueBtn = ctl("Queue", IconView.QUEUE, 1.0f, v -> setPlayerPage(PAGE_QUEUE));
+        pQueueBtn = ctl("Queue", IconView.QUEUE, 1.0f, v -> setPlayerPage(PAGE_QUEUE));   // not shown here; kept for state updates
         pAddPlBtn = ctl("Add to playlist", IconView.PLAYLIST_ADD, 1.0f, v -> {
             Player.Track tr = Player.cur();
             if (tr != null && tr.doc != null) showPlaylistPicker(Collections.singletonList(tr.doc));
         });
-        // the toolbar is no longer shown on Now Playing (the buttons above stay created so state updates are harmless);
-        // "More options" now lives in the header next to the equalizer
+        pShuffleBtn = ctl("Shuffle", IconView.SHUFFLE, 1.0f, v -> Player.toggleShuffle());
+        pRepeatBtn = ctl("Repeat", IconView.REPEAT, 1.0f, v -> Player.cycleRepeat());
+        pMoreBtn = ctl("More options", IconView.MORE, 1.0f, v -> showNowPlayingMoreMenu());
 
-
-        // lyrics peek: sits directly on the page background (no card, no title), fills the space under the song
-        // info, synced exactly like the full Lyrics page; tap opens it
-        peekCard = new LinearLayout(this);
-        peekCard.setOrientation(LinearLayout.VERTICAL);
-        peekCard.setClickable(true);
-        peekCard.setOnClickListener(v -> setPlayerPage(PAGE_LYRICS));
-        peekLyrics = new LyricsView(this);
-        peekLyrics.setPeek(true);
-        peekLyrics.setBlurEnabled(lyricsBlurEnabled);
-        peekLyrics.setOnClickListener(v -> setPlayerPage(PAGE_LYRICS));
-        peekCard.addView(peekLyrics, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
-        LinearLayout.LayoutParams peekLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1);
-        peekLp.topMargin = dp(14);
-        peekLp.bottomMargin = dp(6);
-        peekLp.leftMargin = -dp(10);   // cancel the glow inset so the text lines up with the page padding
-        peekLp.rightMargin = -dp(10);
-        nowPane.addView(peekCard, peekLp);
+        for (IconView btn : new IconView[]{pFavBtn, pAddPlBtn, pShuffleBtn, pRepeatBtn, pMoreBtn}) {
+            actRow.addView(btn, new LinearLayout.LayoutParams(0, dp(52), 1));
+        }
+        LinearLayout actSlot = new LinearLayout(this);
+        actSlot.setOrientation(LinearLayout.VERTICAL);
+        actSlot.setGravity(Gravity.CENTER);
+        actSlot.addView(actRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        nowPane.addView(actSlot, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
         playerBody.addView(nowPane, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         // 2) PAGE_QUEUE: qPane holds qSubHead + DragList + qUndoBar
@@ -2868,7 +2838,7 @@ public class MainActivity extends Activity {
         times.addView(qTimeRight, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         bottom.addView(times, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // Transport: Lyrics | Shuffle | Prev | Play/Pause | Next | Repeat | Sleep
+        // Transport: Lyrics | Prev | Play/Pause | Next | Sleep   (Shuffle and Repeat live in the Now Playing action row)
         LinearLayout ctr = new LinearLayout(this);
         ctr.setOrientation(LinearLayout.HORIZONTAL);
         ctr.setGravity(Gravity.CENTER_VERTICAL);
@@ -2879,14 +2849,6 @@ public class MainActivity extends Activity {
             else setPlayerPage(PAGE_LYRICS);
         });
         ctr.addView(pLyricsBtn, new LinearLayout.LayoutParams(0, dp(48), 1));
-
-        pShuffleBtn = ctl("Shuffle", IconView.SHUFFLE, 0.95f, new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                Player.toggleShuffle();
-            }
-        });
-        ctr.addView(pShuffleBtn, new LinearLayout.LayoutParams(0, dp(48), 1));
 
         ctr.addView(ctl("Previous", IconView.PREV, 1.25f, onPrev), new LinearLayout.LayoutParams(0, dp(52), 1.1f));
 
@@ -2901,14 +2863,6 @@ public class MainActivity extends Activity {
         ctr.addView(pPlayPauseBtn, ppLp);
 
         ctr.addView(ctl("Next", IconView.NEXT, 1.25f, onNext), new LinearLayout.LayoutParams(0, dp(52), 1.1f));
-
-        pRepeatBtn = ctl("Repeat", IconView.REPEAT, 0.95f, new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                Player.cycleRepeat();
-            }
-        });
-        ctr.addView(pRepeatBtn, new LinearLayout.LayoutParams(0, dp(48), 1));
 
         FrameLayout sleepWrap = new FrameLayout(this);
         pSleepBtn = ctl("Sleep timer", IconView.SLEEP, 0.95f, v -> showSleepTimerDialog());
@@ -3591,7 +3545,7 @@ public class MainActivity extends Activity {
     void showNowPlayingMoreMenu() {
         Player.Track t = Player.cur();
         if (t == null) return;
-        String[] items = new String[]{"Embed lyrics", "Song info", "Equalizer"};
+        String[] items = new String[]{"Embed lyrics", "Song info", "Equalizer", "Settings"};
         new AlertDialog.Builder(this)
                 .setTitle(t.title)
                 .setItems(items, new DialogInterface.OnClickListener() {
@@ -3599,7 +3553,8 @@ public class MainActivity extends Activity {
                     public void onClick(DialogInterface d, int which) {
                         if (which == 0) showEmbedLyricsOptions();
                         else if (which == 1) showCurrentTrackInfo();
-                        else EqController.showDialog(MainActivity.this, () -> syncActionStates(Player.cur()));
+                        else if (which == 2) EqController.showDialog(MainActivity.this, () -> syncActionStates(Player.cur()));
+                        else openSettings();
                     }
                 })
                 .show();
@@ -3795,10 +3750,6 @@ public class MainActivity extends Activity {
                                     lyricsView.setLyrics(parsed);
                                     lyricsView.updatePlayback(Player.position(), !Player.paused);
                                 }
-                                if (peekLyrics != null) {
-                                    peekLyrics.setLyrics(parsed);
-                                    peekLyrics.updatePlayback(Player.position(), !Player.paused);
-                                }
                                 syncActionStates(cur);
                             }
                             Toast.makeText(MainActivity.this,
@@ -3884,7 +3835,6 @@ public class MainActivity extends Activity {
                     lyricsBlurEnabled = checked;
                     prefs.edit().putBoolean("lyricsBlur", checked).apply();
                     if (lyricsView != null) lyricsView.setBlurEnabled(checked);
-                    if (peekLyrics != null) peekLyrics.setBlurEnabled(checked);
                 }));
 
         // ---- Last.fm Scrobbling section ----
