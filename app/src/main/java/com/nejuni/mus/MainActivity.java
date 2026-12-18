@@ -203,6 +203,19 @@ public class MainActivity extends Activity {
     TextView statsTv, countTv, sortTv, chip, empty, clearBtn;
     final IconView[] tabs = new IconView[5];
     IconView plTab, qTab;
+    FrameLayout qStack;            // player page stack: [lyrics layer + scrims] under [qMain controls]
+    LinearLayout qMain;            // header + body + transport deck (transparent, above the lyrics layer)
+    View lyTopScrim, lyBotScrim;
+    LinearLayout lyStrip;
+    boolean lyShown = true;
+    int lyPrevPage = -1;
+    static final long LY_HIDE_MS = 3000L;
+    final Runnable lyHideRun = new Runnable() {
+        @Override
+        public void run() {
+            setLyricsChrome(false);
+        }
+    };
     LinearLayout dockBar;   // the single bottom dock, pinned in the outer frame (never slides with the pages)
     View playerFiller, playerGap, playerGap2;
     IconView searchFab;
@@ -413,6 +426,7 @@ public class MainActivity extends Activity {
 
     @Override
     public boolean dispatchTouchEvent(MotionEvent ev) {
+        lyricsChromeTouch(ev);
         if (slAnimating) return true;
         if (slideDrag(ev)) return true;
         return super.dispatchTouchEvent(ev);
@@ -2240,7 +2254,7 @@ public class MainActivity extends Activity {
     void applyPlayerBodyHeight() {
         if (playerBody == null || !(playerBody.getLayoutParams() instanceof LinearLayout.LayoutParams)) return;
         if (playerFiller != null) playerFiller.setVisibility(View.GONE);
-        boolean now = playerPage == PAGE_NOW;
+        boolean now = playerPage != PAGE_QUEUE;   // Lyrics shares the Now Playing geometry, so every control sits on the same spot
         // Now Playing: body only as tall as its content, the seekbar + play/pause row follow right under the icon
         // row, and the volume bar stays at the bottom. Queue / Lyrics: body fills, controls pinned above the dock.
         LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) playerBody.getLayoutParams();
@@ -2269,14 +2283,25 @@ public class MainActivity extends Activity {
     void syncPlayerPageUi() {
         if (nowPane == null || qPane == null || lyricsPane == null) return;
         applyPlayerBodyHeight();
-        nowPane.setVisibility(playerPage == PAGE_NOW ? View.VISIBLE : View.GONE);
+        // on Lyrics the (hidden) Now Playing pane still gives the body its height, so the controls don't move
+        nowPane.setVisibility(playerPage == PAGE_NOW ? View.VISIBLE : (playerPage == PAGE_LYRICS ? View.INVISIBLE : View.GONE));
         qPane.setVisibility(playerPage == PAGE_QUEUE ? View.VISIBLE : View.GONE);
         lyricsPane.setVisibility(playerPage == PAGE_LYRICS ? View.VISIBLE : View.GONE);
         if (pPageSub != null) pPageSub.setVisibility(playerPage == PAGE_QUEUE ? View.VISIBLE : View.INVISIBLE);
         // the queue page is just the list + search bar: hide seekbar/controls/volume so search sits at the bottom
-        if (playerBottom != null) playerBottom.setVisibility(playerPage == PAGE_QUEUE ? View.GONE : View.VISIBLE);
+        if (playerBottom != null) {
+            boolean lyHidden = playerPage == PAGE_LYRICS && !lyShown;
+            playerBottom.setVisibility(playerPage == PAGE_QUEUE ? View.GONE : (lyHidden ? View.INVISIBLE : View.VISIBLE));
+        }
         if (pPageTitle != null) {
-            pPageTitle.setText(playerPage == PAGE_QUEUE ? "Queue" : (playerPage == PAGE_LYRICS ? "Lyrics" : "Now Playing"));
+            pPageTitle.setText(playerPage == PAGE_QUEUE ? "Queue" : (playerPage == PAGE_LYRICS ? "" : "Now Playing"));
+            pPageTitle.setVisibility(playerPage == PAGE_LYRICS ? View.INVISIBLE : View.VISIBLE);   // empty top bar on Lyrics
+        }
+        if (lyricsView != null) lyricsView.setVisibility(playerPage == PAGE_LYRICS ? View.VISIBLE : View.GONE);
+        if (playerPage != lyPrevPage) {
+            lyPrevPage = playerPage;
+            if (playerPage == PAGE_LYRICS) lyricsChromeStart();
+            else lyricsChromeRestore();
         }
         if (pQueueBtn != null) pQueueBtn.setColor(playerPage == PAGE_QUEUE ? ACC : IconView.ICON);
         updateDockColors();
@@ -2356,6 +2381,94 @@ public class MainActivity extends Activity {
         setLibrarySearch(!librarySearchVisible());
     }
 
+    // ------------------------------------------------------------------ Lyrics: auto-hiding controls
+    // On the Lyrics page the top strip, the transport deck, the dock and the search button fade out after 3 s so the
+    // lyrics fill the whole screen; touching / scrolling the lyrics brings them back for another 3 s.
+    View[] lyChromeViews() {
+        return new View[]{lyStrip, playerBottom, dockBar, searchFab, lyTopScrim, lyBotScrim};
+    }
+
+    void lyricsChromeStart() {
+        h.removeCallbacks(lyHideRun);
+        lyricsChromeRestore();
+        if (lyTopScrim != null) lyTopScrim.setVisibility(View.VISIBLE);
+        if (lyBotScrim != null) lyBotScrim.setVisibility(View.VISIBLE);
+        positionLyricsScrims();
+        h.postDelayed(lyHideRun, LY_HIDE_MS);
+    }
+
+    // everything back to normal (other pages, player closed)
+    void lyricsChromeRestore() {
+        h.removeCallbacks(lyHideRun);
+        lyShown = true;
+        boolean onLyrics = queueOpen && playerPage == PAGE_LYRICS;
+        for (View v : lyChromeViews()) {
+            if (v == null) continue;
+            v.animate().cancel();
+            v.setAlpha(1f);
+            boolean scrim = v == lyTopScrim || v == lyBotScrim;
+            if (scrim) v.setVisibility(onLyrics ? View.VISIBLE : View.GONE);
+            else if (v == playerBottom) v.setVisibility(playerPage == PAGE_QUEUE ? View.GONE : View.VISIBLE);
+            else v.setVisibility(View.VISIBLE);
+        }
+    }
+
+    void setLyricsChrome(final boolean show) {
+        if (!queueOpen || playerPage != PAGE_LYRICS) return;
+        if (lyShown == show) return;
+        lyShown = show;
+        for (final View v : lyChromeViews()) {
+            if (v == null) continue;
+            v.animate().cancel();
+            if (show) {
+                v.setVisibility(View.VISIBLE);
+                v.animate().alpha(1f).setDuration(220).start();
+            } else {
+                v.animate().alpha(0f).setDuration(320).withEndAction(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!lyShown) v.setVisibility(View.INVISIBLE);   // INVISIBLE keeps the layout, and drops touches
+                    }
+                }).start();
+            }
+        }
+    }
+
+    void lyricsChromeTouch(MotionEvent ev) {
+        if (!queueOpen || playerPage != PAGE_LYRICS || settingsOpen) return;
+        int a = ev.getActionMasked();
+        if (a == MotionEvent.ACTION_DOWN || a == MotionEvent.ACTION_MOVE) {
+            h.removeCallbacks(lyHideRun);
+            if (!lyShown) setLyricsChrome(true);
+        } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
+            h.removeCallbacks(lyHideRun);
+            h.postDelayed(lyHideRun, LY_HIDE_MS);
+        }
+    }
+
+    // soft fades under the strip and above the deck, sized to the real positions of those controls
+    void positionLyricsScrims() {
+        if (lyTopScrim == null || lyBotScrim == null || lyStrip == null || playerBottom == null || queueView == null) return;
+        if (queueView.getHeight() <= 0 || lyStrip.getHeight() <= 0) return;
+        int[] q = new int[2], s = new int[2], b = new int[2];
+        queueView.getLocationInWindow(q);
+        lyStrip.getLocationInWindow(s);
+        playerBottom.getLocationInWindow(b);
+        int topH = Math.max(dp(60), s[1] - q[1] + lyStrip.getHeight() + dp(36));
+        int botTop = Math.max(0, b[1] - q[1] - dp(36));
+        int botH = Math.max(dp(80), queueView.getHeight() - botTop);
+        FrameLayout.LayoutParams tl = (FrameLayout.LayoutParams) lyTopScrim.getLayoutParams();
+        if (tl.height != topH) {
+            tl.height = topH;
+            lyTopScrim.setLayoutParams(tl);
+        }
+        FrameLayout.LayoutParams bl = (FrameLayout.LayoutParams) lyBotScrim.getLayoutParams();
+        if (bl.height != botH) {
+            bl.height = botH;
+            lyBotScrim.setLayoutParams(bl);
+        }
+    }
+
     // Queue <-> Now Playing by tap / back button: same slide, same duration and curve as the finger swipe,
     // so every way of switching between those two pages looks identical. (Lyrics keeps its instant switch.)
     void goPlayerPage(int page) {
@@ -2411,6 +2524,8 @@ public class MainActivity extends Activity {
         if (qSearch != null && qSearch.length() > 0) qSearch.setText("");
         qHighlight = -1;
         queueOpen = false;
+        lyricsChromeRestore();
+        lyPrevPage = -1;
         queueView.setVisibility(View.GONE);
         updateDockColors();
         updateBack();
@@ -2519,6 +2634,9 @@ public class MainActivity extends Activity {
         queueView.setBackgroundColor(BG);
         queueView.setClickable(true);
         queueView.setVisibility(View.GONE);
+        qMain = new LinearLayout(this);
+        qMain.setOrientation(LinearLayout.VERTICAL);
+        qStack = new FrameLayout(this);
 
         // ---- Header: Page Title (Now Playing / Queue / Lyrics) | Equalizer on the top right ----
         LinearLayout head = new LinearLayout(this);
@@ -2541,8 +2659,8 @@ public class MainActivity extends Activity {
 
         pEqBtn = ctl("Equalizer", IconView.EQ, 0.95f, v -> EqController.showDialog(MainActivity.this,
                 () -> syncActionStates(Player.cur())));
-        head.addView(pEqBtn, new LinearLayout.LayoutParams(dp(42), dp(42)));
-        queueView.addView(head);
+        // (the equalizer button now lives in the Now Playing action row, before the three dots)
+        qMain.addView(head);
 
         // ---- Middle switchable body: PAGE_NOW / PAGE_QUEUE / PAGE_LYRICS ----
         playerBody = new FrameLayout(this);
@@ -2626,7 +2744,7 @@ public class MainActivity extends Activity {
         nowPane.addView(pAlbum, alLp);
 
         // Action row (centred in the free space under the song info):
-        // Favourite | Add to playlist | Shuffle | Repeat | More (Embed lyrics, Song info, Equalizer, Settings)
+        // Favourite | Add to playlist | Shuffle | Repeat | Equalizer | More (Embed lyrics, Song info, Equalizer, Settings)
         LinearLayout actRow = new LinearLayout(this);
         actRow.setOrientation(LinearLayout.HORIZONTAL);
         actRow.setGravity(Gravity.CENTER);
@@ -2641,7 +2759,7 @@ public class MainActivity extends Activity {
         pRepeatBtn = ctl("Repeat", IconView.REPEAT, 1.0f, v -> Player.cycleRepeat());
         pMoreBtn = ctl("More options", IconView.MORE, 1.0f, v -> showNowPlayingMoreMenu());
 
-        for (IconView btn : new IconView[]{pFavBtn, pAddPlBtn, pShuffleBtn, pRepeatBtn, pMoreBtn}) {
+        for (IconView btn : new IconView[]{pFavBtn, pAddPlBtn, pShuffleBtn, pRepeatBtn, pEqBtn, pMoreBtn}) {
             actRow.addView(btn, new LinearLayout.LayoutParams(0, dp(52), 1));
         }
         LinearLayout actSlot = new LinearLayout(this);
@@ -2836,6 +2954,7 @@ public class MainActivity extends Activity {
         lyricsPane.setVisibility(View.GONE);
 
         LinearLayout strip = new LinearLayout(this);
+        lyStrip = strip;
         strip.setOrientation(LinearLayout.HORIZONTAL);
         strip.setGravity(Gravity.CENTER_VERTICAL);
         strip.setPadding(dp(34), dp(4), dp(10), dp(6));   // 34dp = lyrics text inset (24dp pad + 10dp glow room), so the art lines up with the lyrics
@@ -2878,10 +2997,10 @@ public class MainActivity extends Activity {
                 if (Player.paused) Player.resume();
             }
         });
-        lyricsPane.addView(lyricsView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        lyricsView.setVisibility(View.GONE);   // added to qStack (full height, behind the controls)
         playerBody.addView(lyricsPane, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        queueView.addView(playerBody, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        qMain.addView(playerBody, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
 
         // ---- Bottom Deck: Scrubber -> Times -> [Lyrics | Shuffle | Prev | Play/Pause | Next | Repeat | Sleep] -> Volume Bar ----
         LinearLayout bottom = new LinearLayout(this);
@@ -3016,15 +3135,41 @@ public class MainActivity extends Activity {
         bottom.addView(playerGap2, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
         playerGap2.setVisibility(View.GONE);
 
-        queueView.addView(bottom);
+        qMain.addView(bottom);
 
         // spare space under the controls on Now Playing, so the dock stays pinned to the bottom
         playerFiller = new View(this);
-        queueView.addView(playerFiller, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        qMain.addView(playerFiller, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
         playerFiller.setVisibility(View.GONE);
 
         // empty slot where the pinned dock (outer frame) sits, so this page keeps exactly the same layout
-        queueView.addView(new View(this), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dockHeight()));
+        qMain.addView(new View(this), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dockHeight()));
+
+        // Lyrics layer: full-height lyrics under the (fading) controls, so hiding / showing them never moves the text
+        qStack.addView(lyricsView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        lyTopScrim = new View(this);
+        lyTopScrim.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{BG, BG, 0x00121212}));
+        lyTopScrim.setVisibility(View.GONE);
+        qStack.addView(lyTopScrim, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(140), Gravity.TOP));
+        lyBotScrim = new View(this);
+        lyBotScrim.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0x00121212, BG, BG}));
+        lyBotScrim.setVisibility(View.GONE);
+        qStack.addView(lyBotScrim, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(300), Gravity.BOTTOM));
+        qStack.addView(qMain, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        qMain.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override
+            public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                if (playerPage == PAGE_LYRICS) qStack.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        positionLyricsScrims();
+                    }
+                });
+            }
+        });
+        queueView.addView(qStack, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         return queueView;
     }
 
