@@ -175,11 +175,11 @@ public class MainActivity extends Activity {
     FrameLayout playerBody;
     ImageView pArt, pStripArt;
     TextView playTv, qCount, qTimeLeft, qTimeRight, qTrackPos;
-    TextView pPageTitle, pTitle, pArtist, pAlbum, pStripTitle, pStripSub, sleepBadgeTv, qUndoText;
+    TextView pPageTitle, pPageSub, pTitle, pArtist, pAlbum, pStripTitle, pStripSub, sleepBadgeTv, qUndoText;
     SeekCapsule pSeek, pVolume;
     View playerBottom;
     IconView pPlayPauseBtn, pShuffleBtn, pRepeatBtn, pSleepBtn,
-            pFavBtn, pStripFavBtn, pStripShuffleBtn, pQueueBtn, pLyricsBtn, pMoreBtn, pAddPlBtn, pEqBtn;
+            pFavBtn, pStripFavBtn, pQueueBtn, pLyricsBtn, pMoreBtn, pAddPlBtn, pEqBtn;
     DragList qList, list;
     LyricsView lyricsView;
     QAdapter qAdapter;
@@ -209,6 +209,8 @@ public class MainActivity extends Activity {
     View searchBar;
     EditText search;
     RefreshView refresh;
+    TextView libTitle;
+    String statsFull = " ";
 
     final Handler h = new Handler(Looper.getMainLooper());
     final ExecutorService ex = Executors.newSingleThreadExecutor();
@@ -519,10 +521,9 @@ public class MainActivity extends Activity {
         return 0;
     }
 
-    // neighbour of a dock position (step = -1 / +1); -1 if none. Queue/Player are skipped when nothing plays.
+    // neighbour of a dock position (step = -1 / +1); -1 if none.
     int stepDockPos(int pos, int step) {
         int np = pos + step;
-        while (np >= 0 && np < DOCK_ORDER.length && Player.cur() == null && DOCK_ORDER[np] < 0) np += step;
         return np < 0 || np >= DOCK_ORDER.length ? -1 : np;
     }
 
@@ -1201,7 +1202,8 @@ public class MainActivity extends Activity {
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
-                            statsTv.setText(t);
+                            statsFull = t;
+                            if (mode == 4) statsTv.setText(t);
                         }
                     });
                 } catch (Exception ignored) {
@@ -2099,9 +2101,6 @@ public class MainActivity extends Activity {
             if (pShuffleBtn != null) {
                 pShuffleBtn.setColor(Player.shuffle ? ACC : IconView.ICON);
             }
-            if (pStripShuffleBtn != null) {
-                pStripShuffleBtn.setColor(Player.shuffle ? ACC : IconView.ICON);
-            }
             if (pRepeatBtn != null) {
                 pRepeatBtn.setType(Player.repeat == Player.REPEAT_ONE ? IconView.REPEAT_ONE : IconView.REPEAT);
                 pRepeatBtn.setColor(Player.repeat == Player.REPEAT_OFF ? IconView.ICON : ACC);
@@ -2127,14 +2126,30 @@ public class MainActivity extends Activity {
             lyricsLoadedUri = null;
             curLyrics = Lyrics.Result.EMPTY;
             dismissQueueUndo(false);
+            // nothing playing: show placeholders instead of closing the player pages
+            if (pArt != null) pArt.setImageDrawable(null);
+            if (pStripArt != null) pStripArt.setImageDrawable(null);
+            if (pTitle != null) {
+                pTitle.setText("[No song in queue]");
+                pArtist.setText("[unknown]");
+                pAlbum.setText("[unknown]");
+                pAlbum.setVisibility(View.VISIBLE);
+            }
+            if (pStripTitle != null) {
+                pStripTitle.setText("[No song in queue]");
+                pStripSub.setText("[unknown]");
+            }
+            if (pPlayPauseBtn != null) pPlayPauseBtn.setType(IconView.PLAY);
+            if (pSeek != null) pSeek.setValue(0f);
+            updateTimeLabels(0, 0);
+            syncFavButtons(null);
         }
         if (queueOpen) {
-            if (!on) {
-                closeQueue();
-            } else {
-                if (qCount != null) qCount.setText(plural(Player.queue.size(), "song", "songs"));
+            {
+                if (pPageSub != null) pPageSub.setText(plural(Player.queue.size(), "song", "songs"));
+                if (qCount != null) qCount.setText("");
                 if (qTrackPos != null) {
-                    qTrackPos.setText((Player.index + 1) + " / " + Player.queue.size());
+                    qTrackPos.setText(on ? (Player.index + 1) + " / " + Player.queue.size() : "0 / 0");
                 }
                 if (qAdapter != null) qAdapter.notifyDataSetChanged();
                 syncPlayerPageUi();
@@ -2207,6 +2222,7 @@ public class MainActivity extends Activity {
         nowPane.setVisibility(playerPage == PAGE_NOW ? View.VISIBLE : View.GONE);
         qPane.setVisibility(playerPage == PAGE_QUEUE ? View.VISIBLE : View.GONE);
         lyricsPane.setVisibility(playerPage == PAGE_LYRICS ? View.VISIBLE : View.GONE);
+        if (pPageSub != null) pPageSub.setVisibility(playerPage == PAGE_QUEUE ? View.VISIBLE : View.INVISIBLE);
         // the queue page is just the list + search bar: hide seekbar/controls/volume so search sits at the bottom
         if (playerBottom != null) playerBottom.setVisibility(playerPage == PAGE_QUEUE ? View.GONE : View.VISIBLE);
         if (pPageTitle != null) {
@@ -2295,7 +2311,6 @@ public class MainActivity extends Activity {
     }
 
     void openQueue(int initialPage) {
-        if (Player.cur() == null) return;
         hideKeyboardAndClearFocus();
         queueOpen = true;
         playerPage = initialPage;
@@ -2306,7 +2321,7 @@ public class MainActivity extends Activity {
         updateTimeLabels(p, d);
         updatePlayerUi();
         updateVolumeSlider();
-        if (initialPage == PAGE_QUEUE && qList != null) {
+        if (initialPage == PAGE_QUEUE && qList != null && Player.cur() != null) {
             qList.setSelection(Math.max(0, qAdapter.viewPos(Player.index)));
         }
         updateDockColors();
@@ -2426,23 +2441,24 @@ public class MainActivity extends Activity {
         queueView.setClickable(true);
         queueView.setVisibility(View.GONE);
 
-        // ---- Header: Back | Page Title | Equalizer only on top right ----
+        // ---- Header: Page Title (Now Playing / Queue / Lyrics) | Equalizer on the top right ----
         LinearLayout head = new LinearLayout(this);
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
         head.setPadding(dp(4), dp(4), dp(8), dp(2));
-        head.addView(ctl("Back", IconView.BACK, 1f, new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                if (playerPage != PAGE_NOW) setPlayerPage(PAGE_NOW);
-                else animateCloseQueue();
-            }
-        }), new LinearLayout.LayoutParams(dp(44), dp(44)));
 
-        pPageTitle = tv(13, DIM, true);
+        LinearLayout pTitles = new LinearLayout(this);
+        pTitles.setOrientation(LinearLayout.VERTICAL);
+        pTitles.setPadding(dp(12), dp(6), dp(6), dp(6));
+        pPageTitle = tv(20, FG, true);
         pPageTitle.setText("Now Playing");
-        pPageTitle.setPadding(dp(6), dp(8), dp(6), dp(8));
-        head.addView(pPageTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        pPageSub = tv(12, DIM, false);
+        pPageSub.setText(" ");
+        pPageSub.setPadding(0, dp(2), 0, 0);
+        pPageSub.setVisibility(View.INVISIBLE);   // reserved on every page so the header never changes height
+        pTitles.addView(pPageTitle);
+        pTitles.addView(pPageSub);
+        head.addView(pTitles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
 
         pEqBtn = ctl("Equalizer", IconView.EQ, 0.95f, v -> EqController.showDialog(MainActivity.this,
                 () -> syncActionStates(Player.cur())));
@@ -2771,8 +2787,6 @@ public class MainActivity extends Activity {
 
         pStripFavBtn = ctl("Favourite", IconView.STAR, 0.9f, v -> toggleCurrentFav());
         strip.addView(pStripFavBtn, new LinearLayout.LayoutParams(dp(38), dp(38)));
-        pStripShuffleBtn = ctl("Shuffle", IconView.SHUFFLE, 0.9f, v -> Player.toggleShuffle());
-        strip.addView(pStripShuffleBtn, new LinearLayout.LayoutParams(dp(38), dp(38)));
         lyricsPane.addView(strip);
 
         lyricsView = new LyricsView(this);
@@ -3110,10 +3124,8 @@ public class MainActivity extends Activity {
                     public void onClick(View v) {
                         if (queueOpen) {
                             if (playerPage != PAGE_QUEUE) setPlayerPage(PAGE_QUEUE);
-                        } else if (Player.cur() != null) {
-                            openQueue(PAGE_QUEUE);
                         } else {
-                            Toast.makeText(MainActivity.this, "Nothing is playing", Toast.LENGTH_SHORT).show();
+                            openQueue(PAGE_QUEUE);
                         }
                     }
                 });
@@ -3126,10 +3138,8 @@ public class MainActivity extends Activity {
                     public void onClick(View v) {
                         if (queueOpen) {
                             if (playerPage != PAGE_NOW) setPlayerPage(PAGE_NOW);
-                        } else if (Player.cur() != null) {
-                            openQueue(PAGE_NOW);
                         } else {
-                            Toast.makeText(MainActivity.this, "Nothing is playing", Toast.LENGTH_SHORT).show();
+                            openQueue(PAGE_NOW);
                         }
                     }
                 });
@@ -3190,8 +3200,8 @@ public class MainActivity extends Activity {
         top.setPadding(dp(16), dp(8), dp(12), dp(4));
         LinearLayout titles = new LinearLayout(this);
         titles.setOrientation(LinearLayout.VERTICAL);
-        TextView title = tv(20, FG, true);
-        title.setText("mus");
+        libTitle = tv(20, FG, true);
+        libTitle.setText("mus");
         statsTv = tv(12, DIM, false);
         statsTv.setText(" ");
         statsTv.setPadding(0, dp(2), 0, dp(2));
@@ -3201,36 +3211,12 @@ public class MainActivity extends Activity {
                 showStats();
             }
         });
-        titles.addView(title);
+        titles.addView(libTitle);
         titles.addView(statsTv);
         top.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
 
-        IconView folderBtn = new IconView(this, "Folders", IconView.FOLDER);
-        folderBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                selectTab(4);
-            }
-        });
-        top.addView(folderBtn, new LinearLayout.LayoutParams(dp(44), dp(44)));
-
+        // (folder / refresh / settings buttons were removed; the scan indicator view is kept but not shown)
         refresh = new RefreshView(this);
-        refresh.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                startScan();
-            }
-        });
-        top.addView(refresh, new LinearLayout.LayoutParams(dp(44), dp(44)));
-
-        IconView settingsBtn = new IconView(this, "Settings", IconView.SETTINGS);
-        settingsBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                openSettings();
-            }
-        });
-        top.addView(settingsBtn, new LinearLayout.LayoutParams(dp(44), dp(44)));
         root.addView(top);
 
         // the dock is a single pinned bar in the outer frame (see below); this page only reserves its space
@@ -3545,7 +3531,19 @@ public class MainActivity extends Activity {
 
     void showNowPlayingMoreMenu() {
         Player.Track t = Player.cur();
-        if (t == null) return;
+        if (t == null) {
+            // nothing playing: only the entries that don't need a song
+            new AlertDialog.Builder(this)
+                    .setItems(new String[]{"Equalizer", "Settings"}, new DialogInterface.OnClickListener() {
+                        @Override
+                        public void onClick(DialogInterface d, int which) {
+                            if (which == 0) EqController.showDialog(MainActivity.this, () -> syncActionStates(Player.cur()));
+                            else openSettings();
+                        }
+                    })
+                    .show();
+            return;
+        }
         String[] items = new String[]{"Embed lyrics", "Song info", "Equalizer", "Settings"};
         new AlertDialog.Builder(this)
                 .setTitle(t.title)
@@ -4138,6 +4136,11 @@ public class MainActivity extends Activity {
 
     void refreshUi() {
         updateDockColors();
+        if (libTitle != null && statsTv != null) {
+            String nm = TABS[mode];
+            libTitle.setText(nm.charAt(0) + nm.substring(1).toLowerCase(Locale.ROOT));
+            statsTv.setVisibility(View.VISIBLE);
+        }
         plActionRow.setVisibility(mode == 3 && !inPl() ? View.VISIBLE : View.GONE);
         updateInfo();
     }
@@ -4167,13 +4170,22 @@ public class MainActivity extends Activity {
             chip.setVisibility(View.GONE);
         }
         int n = adapter.getCount();
-        countTv.setText(nf.format(n) + " " + (plDetail ? "songs" : UNIT[mode]));
+        String cnt = nf.format(n) + " " + (plDetail ? "songs" : UNIT[mode]);
+        if (mode == 4) {
+            // Folders: totals under the heading, folder count stays in the list row
+            statsTv.setText(statsFull);
+            countTv.setText(cnt);
+        } else {
+            // other tabs: the count of what is listed sits under the heading
+            statsTv.setText(cnt);
+            countTv.setText("");
+        }
         if (tree == null && mode != 3) {
             empty.setText("Tap here (or open Settings) to choose your music folder");
         } else if (plRoot) {
             empty.setText("No playlists yet.\nTap here to create one or long-press any album/song.");
         } else if (plDetail && isFavPl()) {
-            empty.setText("No favourites yet.\nTap the heart on Now Playing or long-press any song.");
+            empty.setText("No favourites yet.\nTap the star on Now Playing or long-press any song.");
         } else if (plDetail) {
             empty.setText("This playlist is empty.\nLong-press songs or albums to add them here.");
         } else if (LibScanner.running() && n == 0) {
@@ -4182,7 +4194,7 @@ public class MainActivity extends Activity {
         } else if (!query.trim().isEmpty() || fArtist != null || fAlbum != null || fFolder != null) {
             empty.setText("No results");
         } else {
-            empty.setText("No music found.\nTap the refresh icon to scan again.");
+            empty.setText("No music found.\nOpen the Player page, tap \u22EE and choose Settings to rescan.");
         }
     }
 
