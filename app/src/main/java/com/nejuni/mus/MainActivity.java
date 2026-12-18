@@ -311,7 +311,7 @@ public class MainActivity extends Activity {
         }
         if (queueOpen) {
             if (playerPage != PAGE_NOW) {
-                setPlayerPage(PAGE_NOW);
+                goPlayerPage(PAGE_NOW);
             } else {
                 animateCloseQueue();
             }
@@ -2304,6 +2304,33 @@ public class MainActivity extends Activity {
         setLibrarySearch(!librarySearchVisible());
     }
 
+
+    // Queue <-> Now Playing by tap / back button: same slide, same duration and curve as the finger swipe,
+    // so every way of switching between those two pages looks identical. (Lyrics keeps its instant switch.)
+    void goPlayerPage(int page) {
+        if (!queueOpen || page == playerPage) return;
+        if (slAnimating || slActive || slideRoot == null || slideRoot.getWidth() <= 0
+                || page == PAGE_LYRICS || playerPage == PAGE_LYRICS) {
+            setPlayerPage(page);
+            return;
+        }
+        if (slStaleOv != null) {
+            slRemoveOverlay(slStaleOv);
+            slStaleOv = null;
+        }
+        slW = slideRoot.getWidth();
+        slDir = page == PAGE_QUEUE ? 1 : -1;   // Queue sits to the left of Now Playing in the dock order
+        slX = 0;
+        slLive.clear();
+        slKind = SL_PLAYER_PAGE;
+        slPrevPage = playerPage;
+        slOverlay = slMakeOverlay(queueView, slideFrame);
+        setPlayerPage(page);
+        slApply(0);
+        slActive = true;
+        slFinish(true);
+    }
+
     // player closes instantly (no slide animation)
     void animateCloseQueue() {
         if (!queueOpen || slAnimating) return;
@@ -2937,6 +2964,67 @@ public class MainActivity extends Activity {
         return queueView;
     }
 
+
+    /** Minimal stroke folder icon (same outline as IconView.FOLDER) tinted with the app accent, for the filter chip. */
+    static final class FolderIconDrawable extends android.graphics.drawable.Drawable {
+        private final Paint pt = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final android.graphics.Path path = new android.graphics.Path();
+        private final int size;
+
+        FolderIconDrawable(int sizePx, int color) {
+            size = sizePx;
+            float u = sizePx / 24f;
+            pt.setStyle(Paint.Style.STROKE);
+            pt.setStrokeWidth(1.8f * u * 1.1f);
+            pt.setStrokeJoin(Paint.Join.ROUND);
+            pt.setStrokeCap(Paint.Cap.ROUND);
+            pt.setColor(color);
+            pt.setPathEffect(new android.graphics.CornerPathEffect(1.8f * u));
+            setBounds(0, 0, sizePx, sizePx);
+        }
+
+        @Override
+        public void draw(Canvas cv) {
+            android.graphics.Rect b = getBounds();
+            float u = b.width() / 24f;
+            float ox = b.left, oy = b.top;
+            path.reset();
+            path.moveTo(ox + 3 * u, oy + 6 * u);
+            path.lineTo(ox + 9.5f * u, oy + 6 * u);
+            path.lineTo(ox + 11.5f * u, oy + 8.5f * u);
+            path.lineTo(ox + 21 * u, oy + 8.5f * u);
+            path.lineTo(ox + 21 * u, oy + 19 * u);
+            path.lineTo(ox + 3 * u, oy + 19 * u);
+            path.close();
+            cv.drawPath(path, pt);
+        }
+
+        @Override
+        public int getIntrinsicWidth() {
+            return size;
+        }
+
+        @Override
+        public int getIntrinsicHeight() {
+            return size;
+        }
+
+        @Override
+        public void setAlpha(int a) {
+            pt.setAlpha(a);
+        }
+
+        @Override
+        public void setColorFilter(android.graphics.ColorFilter cf) {
+            pt.setColorFilter(cf);
+        }
+
+        @Override
+        public int getOpacity() {
+            return android.graphics.PixelFormat.TRANSLUCENT;
+        }
+    }
+
     // ------------------------------------------------------------------ formatting
 
     // ------------------------------------------------------------------ queue search popup
@@ -3123,7 +3211,7 @@ public class MainActivity extends Activity {
                     @Override
                     public void onClick(View v) {
                         if (queueOpen) {
-                            if (playerPage != PAGE_QUEUE) setPlayerPage(PAGE_QUEUE);
+                            if (playerPage != PAGE_QUEUE) goPlayerPage(PAGE_QUEUE);
                         } else {
                             openQueue(PAGE_QUEUE);
                         }
@@ -3137,7 +3225,7 @@ public class MainActivity extends Activity {
                     @Override
                     public void onClick(View v) {
                         if (queueOpen) {
-                            if (playerPage != PAGE_NOW) setPlayerPage(PAGE_NOW);
+                            if (playerPage != PAGE_NOW) goPlayerPage(PAGE_NOW);
                         } else {
                             openQueue(PAGE_NOW);
                         }
@@ -4160,11 +4248,18 @@ public class MainActivity extends Activity {
             if (plDetail) {
                 t = fPlaylistName == null ? "Playlist" : fPlaylistName;
             } else {
-                if (fFolder != null) t += "\uD83D\uDCC1 " + fFolder;
+                if (fFolder != null) t += fFolder;
                 if (fArtist != null) t += (t.isEmpty() ? "" : "  \u203A  ") + fArtist;
                 if (fAlbum != null) t += (t.isEmpty() ? "" : "  \u203A  ") + fAlbumName;
             }
             chip.setText(t + "  \u2715");
+            // folder filter: minimal blue stroke folder (same shape as the dock icon) instead of the yellow emoji
+            if (fFolder != null && !plDetail) {
+                chip.setCompoundDrawablePadding(dp(7));
+                chip.setCompoundDrawablesRelative(new FolderIconDrawable(dp(22), ACC), null, null, null);
+            } else {
+                chip.setCompoundDrawablesRelative(null, null, null, null);
+            }
             chip.setVisibility(View.VISIBLE);
         } else {
             chip.setVisibility(View.GONE);
