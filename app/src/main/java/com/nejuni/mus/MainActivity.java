@@ -3204,9 +3204,14 @@ public class MainActivity extends Activity {
         return row;
     }
 
+    // identity of a row for search jump/highlight (artists, albums and folders are keyed by their text column)
+    String hlKey(Cursor c, int vm) {
+        return (vm == 0 || vm == 1 || vm == 5) ? c.getString(0) : Long.toString(c.getLong(0));
+    }
+
     // {key, title, subtitle, right-hand text, art key} for one row of the current library view
     String[] rowOf(Cursor c, int vm) {
-        String key = rowSelectionKey(c, vm);
+        String key = hlKey(c, vm);
         if (vm == 0) {
             String y = c.getInt(4) > 0 ? " \u00B7 " + c.getInt(4) : "";
             return new String[]{key, c.getString(1), c.getString(2) + " \u00B7 " + plural(c.getLong(3), "song", "songs") + y,
@@ -3292,7 +3297,7 @@ public class MainActivity extends Activity {
         if (c == null || key == null) return;
         int vm = adapter.m, found = -1;
         for (int i = 0, n = c.getCount(); i < n; i++) {
-            if (c.moveToPosition(i) && key.equals(rowSelectionKey(c, vm))) {
+            if (c.moveToPosition(i) && key.equals(hlKey(c, vm))) {
                 found = i;
                 break;
             }
@@ -4858,7 +4863,7 @@ public class MainActivity extends Activity {
 
             boolean isSel = selecting && selectedKeys.contains(rowSelectionKey(c, m));
             int rowBg = isSel ? 0xFF1F2D35 : 0;
-            if (!isSel && libHighlightKey != null && libHighlightKey.equals(rowSelectionKey(c, m))) {
+            if (!isSel && libHighlightKey != null && libHighlightKey.equals(hlKey(c, m))) {
                 rowBg = (ACC & 0x00FFFFFF) | 0x40000000;   // row picked from the search results
             }
             v.setBackgroundColor(rowBg);
