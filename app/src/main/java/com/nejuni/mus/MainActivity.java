@@ -306,10 +306,15 @@ public class MainActivity extends Activity {
 
     boolean goBack() {
         if (settingsOpen) {
-            closeSettings();
+            if (settingsSearchVisible()) setSettingsSearch(false);
+            else closeSettings();
             return true;
         }
         if (queueOpen) {
+            if (queueSearchVisible()) {
+                setQueueSearch(false);
+                return true;
+            }
             if (playerPage != PAGE_NOW) {
                 goPlayerPage(PAGE_NOW);
             } else {
@@ -1040,6 +1045,11 @@ public class MainActivity extends Activity {
     }
 
     String where(ArrayList<String> a, String artist, String album, String folder, String q) {
+        return where(a, artist, album, folder, q, 0);
+    }
+
+    // scope: 0 = songs (title/artist/album), 1 = artists, 2 = albums, 3 = folders (search matches that kind of name)
+    String where(ArrayList<String> a, String artist, String album, String folder, String q, int scope) {
         StringBuilder w = new StringBuilder("1=1");
         if (folder != null) {
             w.append(" AND folder=?");
@@ -1055,14 +1065,108 @@ public class MainActivity extends Activity {
         }
         for (String t : q.trim().split("\\s+")) {
             if (t.isEmpty()) continue;
-            w.append(" AND (title LIKE ? OR artist LIKE ? OR album LIKE ? OR aartist LIKE ?)");
             String p = "%" + t + "%";
-            a.add(p);
-            a.add(p);
-            a.add(p);
-            a.add(p);
+            if (scope == 1) {
+                w.append(" AND (pa LIKE ? OR artist LIKE ? OR aartist LIKE ?)");
+                a.add(p);
+                a.add(p);
+                a.add(p);
+            } else if (scope == 2) {
+                w.append(" AND (album LIKE ? OR aartist LIKE ? OR artist LIKE ?)");
+                a.add(p);
+                a.add(p);
+                a.add(p);
+            } else if (scope == 3) {
+                w.append(" AND folder LIKE ?");
+                a.add(p);
+            } else {
+                w.append(" AND (title LIKE ? OR artist LIKE ? OR album LIKE ? OR aartist LIKE ?)");
+                a.add(p);
+                a.add(p);
+                a.add(p);
+                a.add(p);
+            }
         }
         return w.toString();
+    }
+
+    // The SELECT behind each library view (used by the list itself and by the search-results popup).
+    String listSql(int m, int sort, ArrayList<String> a, String qa, String qb, String qf, String qq, long qPid) {
+        String sql;
+        if (m == 3 && qPid == FAV_PID) {
+            StringBuilder fw = new StringBuilder("fav=1");
+            for (String t : qq.trim().split("\\s+")) {
+                if (t.isEmpty()) continue;
+                fw.append(" AND (title LIKE ? OR artist LIKE ? OR album LIKE ?)");
+                String p = "%" + t + "%";
+                a.add(p);
+                a.add(p);
+                a.add(p);
+            }
+            sql = "SELECT _id,title,artist,album,dur,akey,track,year,doc,_id "
+                    + "FROM songs WHERE " + fw + " ORDER BY " + SORT_SQL[2][sortIdx[2]];
+        } else if (m == 3 && qPid > 0) {
+            a.add(Long.toString(qPid));
+            StringBuilder pw = new StringBuilder("ps.pid=?");
+            for (String t : qq.trim().split("\\s+")) {
+                if (t.isEmpty()) continue;
+                pw.append(" AND (s.title LIKE ? OR s.artist LIKE ? OR s.album LIKE ?)");
+                String p = "%" + t + "%";
+                a.add(p);
+                a.add(p);
+                a.add(p);
+            }
+            sql = "SELECT s._id,s.title,s.artist,s.album,s.dur,s.akey,s.track,s.year,s.doc,ps._id "
+                    + "FROM playlist_songs ps JOIN songs s ON s.doc=ps.doc "
+                    + "WHERE " + pw + " ORDER BY ps.pos ASC, ps._id ASC";
+        } else if (m == 4) {
+            String w = where(a, qa, qb, qf, qq, 3);
+            sql = "SELECT folder,COUNT(*),COUNT(DISTINCT akey),SUM(dur),MIN(akey) FROM songs WHERE " + w
+                    + " AND folder IS NOT NULL GROUP BY folder COLLATE NOCASE ORDER BY " + SORT_SQL[4][Math.min(sort, SORT_SQL[4].length - 1)];
+        } else if (m == 3) {
+            String qTrim = qq.trim().toLowerCase(Locale.ROOT);
+            boolean showFav = qTrim.isEmpty() || "favourites".contains(qTrim) || "favorites".contains(qTrim);
+            StringBuilder pw = new StringBuilder("1=1");
+            for (String t : qq.trim().split("\\s+")) {
+                if (t.isEmpty()) continue;
+                pw.append(" AND p.name LIKE ?");
+                a.add("%" + t + "%");
+            }
+            String[] plOuterSorts = {
+                    "name COLLATE NOCASE",
+                    "c_at DESC",
+                    "cnt DESC, name COLLATE NOCASE",
+                    "dur DESC, name COLLATE NOCASE"
+            };
+            String plOrder = plOuterSorts[Math.max(0, Math.min(plOuterSorts.length - 1, sort))];
+            sql = "SELECT _id,name,cnt,dur,cover FROM ("
+                    + (showFav ? "SELECT " + FAV_PID + " AS _id,'Favourites' AS name,"
+                            + "(SELECT COUNT(*) FROM songs WHERE fav=1) AS cnt,"
+                            + "COALESCE((SELECT SUM(dur) FROM songs WHERE fav=1),0) AS dur,"
+                            + "(SELECT akey FROM songs WHERE fav=1 ORDER BY _id DESC LIMIT 1) AS cover,"
+                            + "0 AS ord, 0 AS c_at UNION ALL " : "")
+                    + "SELECT p._id,p.name,COUNT(ps._id) cnt,COALESCE(SUM(s.dur),0) dur,"
+                    + "(SELECT s2.akey FROM playlist_songs ps2 JOIN songs s2 ON s2.doc=ps2.doc "
+                    + "WHERE ps2.pid=p._id ORDER BY ps2.pos ASC, ps2._id ASC LIMIT 1) cover,"
+                    + "1 AS ord, p.created_at AS c_at "
+                    + "FROM playlists p LEFT JOIN playlist_songs ps ON ps.pid=p._id "
+                    + "LEFT JOIN songs s ON s.doc=ps.doc "
+                    + "WHERE " + pw + " GROUP BY p._id"
+                    + ") ORDER BY ord ASC, " + plOrder;
+        } else {
+            String w = where(a, qa, qb, qf, qq, m == 1 ? 1 : (m == 0 ? 2 : 0));
+            if (m == 0) {
+                sql = "SELECT akey,album,aartist,COUNT(*),MAX(year),SUM(dur) FROM songs WHERE " + w
+                        + " GROUP BY akey ORDER BY " + SORT_SQL[0][sort];
+            } else if (m == 1) {
+                sql = "SELECT pa,COUNT(*),COUNT(DISTINCT akey),SUM(dur),MIN(akey) FROM songs WHERE " + w
+                        + " GROUP BY pa COLLATE NOCASE ORDER BY " + SORT_SQL[1][sort];
+            } else {
+                sql = "SELECT _id,title,artist,album,dur,akey,track,year,doc FROM songs WHERE " + w
+                        + " ORDER BY " + SORT_SQL[2][sort];
+            }
+        }
+        return sql;
     }
 
     void reload() {
@@ -1076,80 +1180,7 @@ public class MainActivity extends Activity {
             public void run() {
                 try {
                     ArrayList<String> a = new ArrayList<>();
-                    String sql;
-                    if (m == 3 && qPid == FAV_PID) {
-                        StringBuilder fw = new StringBuilder("fav=1");
-                        for (String t : qq.trim().split("\\s+")) {
-                            if (t.isEmpty()) continue;
-                            fw.append(" AND (title LIKE ? OR artist LIKE ? OR album LIKE ?)");
-                            String p = "%" + t + "%";
-                            a.add(p);
-                            a.add(p);
-                            a.add(p);
-                        }
-                        sql = "SELECT _id,title,artist,album,dur,akey,track,year,doc,_id "
-                                + "FROM songs WHERE " + fw + " ORDER BY " + SORT_SQL[2][sortIdx[2]];
-                    } else if (m == 3 && qPid > 0) {
-                        a.add(Long.toString(qPid));
-                        StringBuilder pw = new StringBuilder("ps.pid=?");
-                        for (String t : qq.trim().split("\\s+")) {
-                            if (t.isEmpty()) continue;
-                            pw.append(" AND (s.title LIKE ? OR s.artist LIKE ? OR s.album LIKE ?)");
-                            String p = "%" + t + "%";
-                            a.add(p);
-                            a.add(p);
-                            a.add(p);
-                        }
-                        sql = "SELECT s._id,s.title,s.artist,s.album,s.dur,s.akey,s.track,s.year,s.doc,ps._id "
-                                + "FROM playlist_songs ps JOIN songs s ON s.doc=ps.doc "
-                                + "WHERE " + pw + " ORDER BY ps.pos ASC, ps._id ASC";
-                    } else if (m == 4) {
-                        String w = where(a, qa, qb, qf, qq);
-                        sql = "SELECT folder,COUNT(*),COUNT(DISTINCT akey),SUM(dur),MIN(akey) FROM songs WHERE " + w
-                                + " AND folder IS NOT NULL GROUP BY folder COLLATE NOCASE ORDER BY " + SORT_SQL[4][Math.min(sort, SORT_SQL[4].length - 1)];
-                    } else if (m == 3) {
-                        String qTrim = qq.trim().toLowerCase(Locale.ROOT);
-                        boolean showFav = qTrim.isEmpty() || "favourites".contains(qTrim) || "favorites".contains(qTrim);
-                        StringBuilder pw = new StringBuilder("1=1");
-                        for (String t : qq.trim().split("\\s+")) {
-                            if (t.isEmpty()) continue;
-                            pw.append(" AND p.name LIKE ?");
-                            a.add("%" + t + "%");
-                        }
-                        String[] plOuterSorts = {
-                                "name COLLATE NOCASE",
-                                "c_at DESC",
-                                "cnt DESC, name COLLATE NOCASE",
-                                "dur DESC, name COLLATE NOCASE"
-                        };
-                        String plOrder = plOuterSorts[Math.max(0, Math.min(plOuterSorts.length - 1, sort))];
-                        sql = "SELECT _id,name,cnt,dur,cover FROM ("
-                                + (showFav ? "SELECT " + FAV_PID + " AS _id,'Favourites' AS name,"
-                                        + "(SELECT COUNT(*) FROM songs WHERE fav=1) AS cnt,"
-                                        + "COALESCE((SELECT SUM(dur) FROM songs WHERE fav=1),0) AS dur,"
-                                        + "(SELECT akey FROM songs WHERE fav=1 ORDER BY _id DESC LIMIT 1) AS cover,"
-                                        + "0 AS ord, 0 AS c_at UNION ALL " : "")
-                                + "SELECT p._id,p.name,COUNT(ps._id) cnt,COALESCE(SUM(s.dur),0) dur,"
-                                + "(SELECT s2.akey FROM playlist_songs ps2 JOIN songs s2 ON s2.doc=ps2.doc "
-                                + "WHERE ps2.pid=p._id ORDER BY ps2.pos ASC, ps2._id ASC LIMIT 1) cover,"
-                                + "1 AS ord, p.created_at AS c_at "
-                                + "FROM playlists p LEFT JOIN playlist_songs ps ON ps.pid=p._id "
-                                + "LEFT JOIN songs s ON s.doc=ps.doc "
-                                + "WHERE " + pw + " GROUP BY p._id"
-                                + ") ORDER BY ord ASC, " + plOrder;
-                    } else {
-                        String w = where(a, qa, qb, qf, qq);
-                        if (m == 0) {
-                            sql = "SELECT akey,album,aartist,COUNT(*),MAX(year),SUM(dur) FROM songs WHERE " + w
-                                    + " GROUP BY akey ORDER BY " + SORT_SQL[0][sort];
-                        } else if (m == 1) {
-                            sql = "SELECT pa,COUNT(*),COUNT(DISTINCT akey),SUM(dur),MIN(akey) FROM songs WHERE " + w
-                                    + " GROUP BY pa COLLATE NOCASE ORDER BY " + SORT_SQL[1][sort];
-                        } else {
-                            sql = "SELECT _id,title,artist,album,dur,akey,track,year,doc FROM songs WHERE " + w
-                                    + " ORDER BY " + SORT_SQL[2][sort];
-                        }
-                    }
+                    String sql = listSql(m, sort, a, qa, qb, qf, qq, qPid);
                     final Cursor c = db.rawQuery(sql, a.toArray(new String[0]));
                     c.getCount();
                     runOnUiThread(new Runnable() {
@@ -2195,6 +2226,7 @@ public class MainActivity extends Activity {
     }
 
     void setPlayerPage(int page) {
+        if (page != PAGE_QUEUE) setQueueSearch(false);
         playerPage = page;
         syncPlayerPageUi();
         if (page == PAGE_QUEUE && qList != null) {
@@ -2275,6 +2307,7 @@ public class MainActivity extends Activity {
     void setLibrarySearch(boolean show) {
         if (searchBar == null || search == null) return;
         if (show) {
+            search.setHint(libSearchHint());
             searchBar.setVisibility(View.VISIBLE);
             showImeFor(search);
         } else {
@@ -2283,27 +2316,27 @@ public class MainActivity extends Activity {
             InputMethodManager im = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
             if (im != null) im.hideSoftInputFromWindow(search.getWindowToken(), 0);
             searchBar.setVisibility(View.GONE);
+            libSearch = "";
+            libHighlightKey = null;
+            refreshLibResults();
+            if (adapter != null) adapter.notifyDataSetChanged();
         }
     }
 
+    // One search icon, always searching what is on screen: settings, the queue (also from Now Playing / Lyrics),
+    // or the current library tab (songs / albums / artists / folders / playlists).
     void onSearchFab() {
         if (settingsOpen) {
-            closeSettings();
-            setLibrarySearch(true);
+            setSettingsSearch(!settingsSearchVisible());
             return;
         }
         if (queueOpen) {
-            if (playerPage == PAGE_QUEUE && qSearch != null) {
-                showImeFor(qSearch);
-                return;
-            }
-            closeQueue();
-            setLibrarySearch(true);
+            if (playerPage != PAGE_QUEUE) goPlayerPage(PAGE_QUEUE);
+            setQueueSearch(playerPage == PAGE_QUEUE && queueSearchVisible() ? false : true);
             return;
         }
         setLibrarySearch(!librarySearchVisible());
     }
-
 
     // Queue <-> Now Playing by tap / back button: same slide, same duration and curve as the finger swipe,
     // so every way of switching between those two pages looks identical. (Lyrics keeps its instant switch.)
@@ -2356,6 +2389,7 @@ public class MainActivity extends Activity {
     }
 
     void closeQueue() {
+        setQueueSearch(false);
         if (qSearch != null && qSearch.length() > 0) qSearch.setText("");
         qHighlight = -1;
         queueOpen = false;
@@ -2691,6 +2725,7 @@ public class MainActivity extends Activity {
         qbg.setCornerRadius(dp(24));
         qBar.setBackground(qbg);
         qSearchBar = qBar;
+        qBar.setVisibility(View.GONE);   // appears when the search icon is tapped
         qSearch = new EditText(this);
         qSearch.setHint("Search in this queue\u2026");
         qSearch.setHintTextColor(DIM);
@@ -3022,6 +3057,387 @@ public class MainActivity extends Activity {
         @Override
         public int getOpacity() {
             return android.graphics.PixelFormat.TRANSLUCENT;
+        }
+    }
+
+
+    // ------------------------------------------------------------------ search (same behaviour everywhere)
+    // Typing never filters the real list: a results popup (matches highlighted) appears over it, like the queue.
+    // Tap a result - or press Enter for the first one - and the list scrolls to that row and highlights it.
+    String libSearch = "";
+    String libHighlightKey, libFirstKey;
+    int rseq;
+    ScrollView libResultsScroll;
+    LinearLayout libResults;
+    ScrollView settingsScroll, setResultsScroll;
+    LinearLayout setResults;
+    View setSearchBar;
+    EditText setSearch;
+    View setCardHighlighted;
+
+    final Runnable libResRun = new Runnable() {
+        @Override
+        public void run() {
+            refreshLibResults();
+        }
+    };
+
+    int curViewMode() {
+        return mode == 4 ? 5 : ((mode == 3 && (fPlaylistId > 0 || fPlaylistId == FAV_PID)) ? 4 : mode);
+    }
+
+    String libSearchHint() {
+        switch (curViewMode()) {
+            case 0:
+                return "Search albums";
+            case 1:
+                return "Search artists";
+            case 5:
+                return "Search folders";
+            case 3:
+                return "Search playlists";
+            case 4:
+                return "Search in this playlist";
+            default:
+                return "Search songs";
+        }
+    }
+
+    void hideImeFrom(View v) {
+        try {
+            if (v != null) v.clearFocus();
+            InputMethodManager im = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (im != null && v != null) im.hideSoftInputFromWindow(v.getWindowToken(), 0);
+        } catch (Exception ignored) {
+        }
+    }
+
+    // every occurrence of every typed word, accent-coloured + bold (same look as the queue popup)
+    CharSequence hilite(String text, String term) {
+        if (text == null) return "";
+        if (term == null || term.trim().isEmpty()) return text;
+        String low = text.toLowerCase(Locale.ROOT);
+        if (low.length() != text.length()) return text;
+        android.text.SpannableString ss = new android.text.SpannableString(text);
+        boolean any = false;
+        for (String t : term.trim().toLowerCase(Locale.ROOT).split("\\s+")) {
+            if (t.isEmpty()) continue;
+            int from = 0, i;
+            while ((i = low.indexOf(t, from)) >= 0) {
+                ss.setSpan(new android.text.style.ForegroundColorSpan(ACC), i, i + t.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                ss.setSpan(new android.text.style.StyleSpan(android.graphics.Typeface.BOLD), i, i + t.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                from = i + t.length();
+                any = true;
+            }
+        }
+        return any ? ss : text;
+    }
+
+    ScrollView buildResultsPopup(LinearLayout box) {
+        box.setOrientation(LinearLayout.VERTICAL);
+        ScrollView sv = new ScrollView(this) {
+            @Override
+            protected void onMeasure(int w, int h) {
+                int cap = Math.min(MeasureSpec.getSize(h), dp(300));
+                super.onMeasure(w, MeasureSpec.makeMeasureSpec(cap, MeasureSpec.AT_MOST));
+            }
+        };
+        GradientDrawable rbg = new GradientDrawable();
+        rbg.setColor(CARD);
+        rbg.setCornerRadius(dp(16));
+        sv.setBackground(rbg);
+        sv.setClipToOutline(true);
+        sv.setVerticalScrollBarEnabled(false);
+        sv.setVisibility(View.GONE);
+        sv.addView(box, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return sv;
+    }
+
+    View resultDivider() {
+        View div = new View(this);
+        div.setBackgroundColor(0xFF3A3A3A);
+        div.setLayoutParams(dividerLp());
+        return div;
+    }
+
+    LinearLayout.LayoutParams dividerLp() {
+        LinearLayout.LayoutParams dl = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1);
+        dl.setMargins(dp(12), 0, dp(12), 0);
+        return dl;
+    }
+
+    // one popup row: [art] title / sub ........ right
+    View resultRow(boolean withArt, String akey, String t1, String t2, String right, String term, View.OnClickListener l) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(12), dp(8), dp(12), dp(8));
+        if (withArt) {
+            ImageView img = new ImageView(this);
+            img.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            img.setBackgroundColor(0xFF2A2A2A);
+            row.addView(img, new LinearLayout.LayoutParams(dp(44), dp(44)));
+            ArtCache.load(img, akey);
+        }
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        TextView a1 = tv(15, FG, false);
+        TextView a2 = tv(12, DIM, false);
+        a1.setText(hilite(t1, term));
+        a2.setText(hilite(t2, term));
+        for (TextView x : new TextView[]{a1, a2}) {
+            x.setSingleLine(true);
+            x.setEllipsize(TextUtils.TruncateAt.END);
+            col.addView(x);
+        }
+        a2.setVisibility(t2 == null || t2.isEmpty() ? View.GONE : View.VISIBLE);
+        LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+        cl.leftMargin = withArt ? dp(12) : 0;
+        row.addView(col, cl);
+        if (right != null && !right.isEmpty()) {
+            TextView r = tv(12, DIM, false);
+            r.setText(right);
+            r.setPadding(dp(8), 0, 0, 0);
+            row.addView(r);
+        }
+        row.setOnClickListener(l);
+        return row;
+    }
+
+    // {key, title, subtitle, right-hand text, art key} for one row of the current library view
+    String[] rowOf(Cursor c, int vm) {
+        String key = rowSelectionKey(c, vm);
+        if (vm == 0) {
+            String y = c.getInt(4) > 0 ? " \u00B7 " + c.getInt(4) : "";
+            return new String[]{key, c.getString(1), c.getString(2) + " \u00B7 " + plural(c.getLong(3), "song", "songs") + y,
+                    fmtTotal(c.getLong(5)), c.getString(0)};
+        }
+        if (vm == 1 || vm == 5) {
+            return new String[]{key, c.getString(0), plural(c.getLong(2), "album", "albums") + " \u00B7 " + plural(c.getLong(1), "song", "songs"),
+                    fmtTotal(c.getLong(3)), c.getString(4)};
+        }
+        if (vm == 3) {
+            return new String[]{key, c.getString(1), plural(c.getLong(2), "song", "songs"), fmtTotal(c.getLong(3)), c.getString(4)};
+        }
+        if (vm == 4) {
+            String sub = isFavPl() ? c.getString(2) + " \u00B7 " + c.getString(3) : c.getString(2) + " \u00B7 " + fmtDur(c.getLong(4));
+            return new String[]{key, c.getString(1), sub, fmtDur(c.getLong(4)), c.getString(5)};
+        }
+        return new String[]{key, c.getString(1), c.getString(2) + " \u00B7 " + c.getString(3), fmtDur(c.getLong(4)), c.getString(5)};
+    }
+
+    void refreshLibResults() {
+        if (libResultsScroll == null) return;
+        final String term = libSearch.trim();
+        if (!librarySearchVisible() || term.isEmpty()) {
+            rseq++;
+            libFirstKey = null;
+            libResults.removeAllViews();
+            libResultsScroll.setVisibility(View.GONE);
+            return;
+        }
+        final int rs = ++rseq;
+        final int m = mode, sort = sortIdx[m], vm = curViewMode();
+        final String qa = fArtist, qb = fAlbum, qf = fFolder;
+        final long qPid = fPlaylistId;
+        ex.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    ArrayList<String> a = new ArrayList<>();
+                    String sql = listSql(m, sort, a, qa, qb, qf, term, qPid) + " LIMIT 100";
+                    Cursor c = db.rawQuery(sql, a.toArray(new String[0]));
+                    final ArrayList<String[]> rows = new ArrayList<>();
+                    try {
+                        while (c.moveToNext()) rows.add(rowOf(c, vm));
+                    } finally {
+                        c.close();
+                    }
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (rs != rseq || isDestroyed()) return;
+                            showLibResults(rows, term);
+                        }
+                    });
+                } catch (Exception ignored) {
+                }
+            }
+        });
+    }
+
+    void showLibResults(ArrayList<String[]> rows, String term) {
+        libResults.removeAllViews();
+        libFirstKey = rows.isEmpty() ? null : rows.get(0)[0];
+        for (int i = 0; i < rows.size(); i++) {
+            final String[] r = rows.get(i);
+            if (i > 0) libResults.addView(resultDivider());
+            libResults.addView(resultRow(true, r[4], r[1], r[2], r[3], term, v -> jumpToLibRow(r[0])));
+        }
+        if (rows.isEmpty()) {
+            TextView none = tv(14, DIM, false);
+            none.setText("No matches");
+            none.setPadding(dp(18), dp(16), dp(18), dp(16));
+            libResults.addView(none);
+        }
+        libResultsScroll.setVisibility(View.VISIBLE);
+        libResultsScroll.scrollTo(0, 0);
+    }
+
+    // scroll the (unfiltered) list to a row and tint it for a few seconds
+    void jumpToLibRow(final String key) {
+        hideImeFrom(search);
+        if (libResultsScroll != null) libResultsScroll.setVisibility(View.GONE);
+        Cursor c = adapter.c;
+        if (c == null || key == null) return;
+        int vm = adapter.m, found = -1;
+        for (int i = 0, n = c.getCount(); i < n; i++) {
+            if (c.moveToPosition(i) && key.equals(rowSelectionKey(c, vm))) {
+                found = i;
+                break;
+            }
+        }
+        if (found < 0) {
+            Toast.makeText(this, "Not in this list", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        libHighlightKey = key;
+        adapter.notifyDataSetChanged();
+        final int pos = found;
+        final Runnable scroll = () -> list.setSelectionFromTop(pos, dp(24));
+        list.post(scroll);
+        list.postDelayed(scroll, 300);   // again after the keyboard has finished closing
+        list.postDelayed(() -> {
+            if (key.equals(libHighlightKey)) {
+                libHighlightKey = null;
+                adapter.notifyDataSetChanged();
+            }
+        }, 4500);
+    }
+
+    // the library view changed (tab, drill-down, back): new hint + results for the new view
+    void onLibContextChanged() {
+        libHighlightKey = null;
+        if (search != null && librarySearchVisible()) {
+            search.setHint(libSearchHint());
+            refreshLibResults();
+        }
+    }
+
+    // ---- queue search pill: hidden until the search icon is tapped
+    boolean queueSearchVisible() {
+        return qSearchBar != null && qSearchBar.getVisibility() == View.VISIBLE;
+    }
+
+    void setQueueSearch(boolean show) {
+        if (qSearchBar == null || qSearch == null) return;
+        if (show) {
+            qSearchBar.setVisibility(View.VISIBLE);
+            showImeFor(qSearch);
+        } else {
+            if (qSearch.length() > 0) qSearch.setText("");
+            hideImeFrom(qSearch);
+            qSearchBar.setVisibility(View.GONE);
+            if (qResultsScroll != null) qResultsScroll.setVisibility(View.GONE);
+        }
+    }
+
+    // ---- settings search
+    boolean settingsSearchVisible() {
+        return setSearchBar != null && setSearchBar.getVisibility() == View.VISIBLE;
+    }
+
+    void setSettingsSearch(boolean show) {
+        if (setSearchBar == null || setSearch == null) return;
+        if (show) {
+            setSearchBar.setVisibility(View.VISIBLE);
+            showImeFor(setSearch);
+        } else {
+            if (setSearch.length() > 0) setSearch.setText("");
+            hideImeFrom(setSearch);
+            setSearchBar.setVisibility(View.GONE);
+            if (setResultsScroll != null) setResultsScroll.setVisibility(View.GONE);
+        }
+    }
+
+    View settingsFirstHit;
+
+    void refreshSettingsResults() {
+        if (setResultsScroll == null || settingsContent == null) return;
+        String term = setSearch == null ? "" : setSearch.getText().toString().trim();
+        settingsFirstHit = null;
+        if (!settingsSearchVisible() || term.isEmpty()) {
+            setResults.removeAllViews();
+            setResultsScroll.setVisibility(View.GONE);
+            return;
+        }
+        String[] words = term.toLowerCase(Locale.ROOT).split("\\s+");
+        setResults.removeAllViews();
+        String section = "";
+        int n = 0;
+        for (int i = 0; i < settingsContent.getChildCount(); i++) {
+            View v = settingsContent.getChildAt(i);
+            if (v instanceof TextView) {
+                section = ((TextView) v).getText().toString();
+                continue;
+            }
+            if (!(v.getTag() instanceof String[])) continue;
+            final String[] tg = (String[]) v.getTag();
+            String hay = (tg[0] + " " + tg[1] + " " + section).toLowerCase(Locale.ROOT);
+            boolean ok = true;
+            for (String w : words) if (!w.isEmpty() && !hay.contains(w)) ok = false;
+            if (!ok) continue;
+            final View card = v;
+            if (n == 0) settingsFirstHit = card;
+            if (n > 0) setResults.addView(resultDivider());
+            n++;
+            setResults.addView(resultRow(false, null, tg[0], tg[1], section, term, x -> jumpToSettingsCard(card)));
+        }
+        if (n == 0) {
+            TextView none = tv(14, DIM, false);
+            none.setText("No matches");
+            none.setPadding(dp(18), dp(16), dp(18), dp(16));
+            setResults.addView(none);
+        }
+        setResultsScroll.setVisibility(View.VISIBLE);
+        setResultsScroll.scrollTo(0, 0);
+    }
+
+    void setCardColor(View card, int color) {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(color);
+        bg.setCornerRadius(dp(12));
+        card.setBackground(bg);
+    }
+
+    void jumpToSettingsCard(final View card) {
+        hideImeFrom(setSearch);
+        if (setResultsScroll != null) setResultsScroll.setVisibility(View.GONE);
+        if (card.getParent() != settingsContent || settingsScroll == null) return;
+        if (setCardHighlighted != null && setCardHighlighted != card) setCardColor(setCardHighlighted, CARD);
+        setCardHighlighted = card;
+        setCardColor(card, (ACC & 0x00FFFFFF) | 0x40000000);
+        final Runnable scroll = () -> settingsScroll.smoothScrollTo(0, Math.max(0, card.getTop() - dp(40)));
+        settingsScroll.post(scroll);
+        settingsScroll.postDelayed(scroll, 300);
+        settingsScroll.postDelayed(() -> {
+            if (setCardHighlighted == card) {
+                setCardColor(card, CARD);
+                setCardHighlighted = null;
+            }
+        }, 4500);
+    }
+
+    String readableTreePath(Uri t) {
+        try {
+            String id = DocumentsContract.getTreeDocumentId(t);   // e.g. "primary:Music"
+            int i = id.indexOf(':');
+            String vol = i >= 0 ? id.substring(0, i) : id;
+            String rel = i >= 0 ? id.substring(i + 1) : "";
+            String base = "primary".equals(vol) ? "/storage/emulated/0" : "/storage/" + vol;
+            return rel.isEmpty() ? base : base + "/" + rel;
+        } catch (Exception e) {
+            return Uri.decode(leafName(t.toString()));
         }
     }
 
@@ -3520,6 +3936,11 @@ public class MainActivity extends Activity {
         });
         body.addView(empty, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         list.setEmptyView(empty);
+        libResults = new LinearLayout(this);
+        libResultsScroll = buildResultsPopup(libResults);
+        FrameLayout.LayoutParams lrLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
+        lrLp.setMargins(dp(8), 0, dp(8), dp(4));
+        body.addView(libResultsScroll, lrLp);
         root.addView(body, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
 
         // search bar at the bottom
@@ -3533,7 +3954,7 @@ public class MainActivity extends Activity {
         bar.setVisibility(View.GONE);
         searchBar = bar;
         search = new EditText(this);
-        search.setHint("Search songs, artists, albums");
+        search.setHint(libSearchHint());
         search.setHintTextColor(DIM);
         search.setTextColor(FG);
         search.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
@@ -3552,19 +3973,17 @@ public class MainActivity extends Activity {
 
             @Override
             public void afterTextChanged(Editable s) {
-                query = s.toString();
-                pendPos = 0;
-                pendOff = 0;
-                clearBtn.setVisibility(query.isEmpty() ? View.GONE : View.VISIBLE);
-                h.removeCallbacks(reloadRun);
-                h.postDelayed(reloadRun, 180);
+                libSearch = s.toString();
+                clearBtn.setVisibility(libSearch.isEmpty() ? View.GONE : View.VISIBLE);
+                h.removeCallbacks(libResRun);
+                h.postDelayed(libResRun, 120);
             }
         });
         search.setOnEditorActionListener(new TextView.OnEditorActionListener() {
             @Override
             public boolean onEditorAction(TextView v, int actionId, KeyEvent e) {
-                InputMethodManager im = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
-                if (im != null) im.hideSoftInputFromWindow(v.getWindowToken(), 0);
+                if (libFirstKey != null && !libSearch.trim().isEmpty()) jumpToLibRow(libFirstKey);
+                else hideImeFrom(v);
                 return true;
             }
         });
@@ -3879,11 +4298,72 @@ public class MainActivity extends Activity {
         settingsView.addView(head);
 
         ScrollView sv = new ScrollView(this);
+        settingsScroll = sv;
         settingsContent = new LinearLayout(this);
         settingsContent.setOrientation(LinearLayout.VERTICAL);
         settingsContent.setPadding(dp(16), dp(4), dp(16), dp(80));
         sv.addView(settingsContent);
-        settingsView.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        FrameLayout sFrame = new FrameLayout(this);
+        sFrame.addView(sv, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        setResults = new LinearLayout(this);
+        setResultsScroll = buildResultsPopup(setResults);
+        FrameLayout.LayoutParams srLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
+        srLp.setMargins(dp(8), 0, dp(8), dp(4));
+        sFrame.addView(setResultsScroll, srLp);
+        settingsView.addView(sFrame, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+
+        // search pill at the bottom; appears when the search icon is tapped
+        LinearLayout sBar = new LinearLayout(this);
+        sBar.setOrientation(LinearLayout.HORIZONTAL);
+        sBar.setGravity(Gravity.CENTER_VERTICAL);
+        GradientDrawable sbg = new GradientDrawable();
+        sbg.setColor(CARD);
+        sbg.setCornerRadius(dp(24));
+        sBar.setBackground(sbg);
+        sBar.setVisibility(View.GONE);
+        setSearchBar = sBar;
+        setSearch = new EditText(this);
+        setSearch.setHint("Search settings");
+        setSearch.setHintTextColor(DIM);
+        setSearch.setTextColor(FG);
+        setSearch.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        setSearch.setSingleLine(true);
+        setSearch.setBackground(null);
+        setSearch.setPadding(dp(18), dp(12), dp(8), dp(12));
+        setSearch.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        final TextView sClear = tv(18, DIM, false);
+        sClear.setText("\u2715");
+        sClear.setGravity(Gravity.CENTER);
+        sClear.setVisibility(View.GONE);
+        sClear.setOnClickListener(v -> setSearch.setText(""));
+        setSearch.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence x, int a, int b, int c) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence x, int a, int b, int c) {
+            }
+
+            @Override
+            public void afterTextChanged(Editable e) {
+                sClear.setVisibility(e.length() == 0 ? View.GONE : View.VISIBLE);
+                refreshSettingsResults();
+            }
+        });
+        setSearch.setOnEditorActionListener(new TextView.OnEditorActionListener() {
+            @Override
+            public boolean onEditorAction(TextView v, int actionId, KeyEvent e) {
+                if (settingsFirstHit != null && setSearch.length() > 0) jumpToSettingsCard(settingsFirstHit);
+                else hideImeFrom(v);
+                return true;
+            }
+        });
+        sBar.addView(setSearch, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        sBar.addView(sClear, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        LinearLayout.LayoutParams sbLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sbLp.setMargins(dp(12), dp(6), dp(64), dp(6));
+        settingsView.addView(sBar, sbLp);
         return settingsView;
     }
 
@@ -3895,6 +4375,7 @@ public class MainActivity extends Activity {
     }
 
     void closeSettings() {
+        setSettingsSearch(false);
         settingsOpen = false;
         settingsView.setVisibility(View.GONE);
         updateBack();
@@ -3907,7 +4388,7 @@ public class MainActivity extends Activity {
         // ---- Library section ----
         settingsContent.addView(settingsHeader("LIBRARY"));
         String folderSub = tree == null ? "No folder chosen yet"
-                : leafName(tree.toString()) + (hasWritePerm(tree) ? " (Read + Write)" : " (Read-only — tap to enable tag write)");
+                : readableTreePath(tree) + (hasWritePerm(tree) ? "" : "\nRead-only \u2014 tap to enable tag write");
         settingsContent.addView(settingsActionRow("Music folder", folderSub, v -> pickFolder()));
         settingsContent.addView(settingsActionRow("Rescan library", "Scan for new audio files & .lrc lyrics", v -> {
             closeSettings();
@@ -4026,6 +4507,7 @@ public class MainActivity extends Activity {
                         "Sent: " + sent + " \u00B7 Pending: " + rem, Toast.LENGTH_SHORT).show();
             });
         }));
+        if (settingsSearchVisible()) refreshSettingsResults();
     }
 
     TextView settingsHeader(String title) {
@@ -4052,6 +4534,7 @@ public class MainActivity extends Activity {
 
     LinearLayout settingsActionRow(String title, String subtitle, View.OnClickListener onClick) {
         LinearLayout card = settingsCard();
+        card.setTag(new String[]{title, subtitle == null ? "" : subtitle});
         TextView t = tv(15, FG, false);
         t.setText(title);
         card.addView(t);
@@ -4083,6 +4566,7 @@ public class MainActivity extends Activity {
 
     LinearLayout settingsSwitchRow(String title, String subtitle, boolean checked, BoolConsumer onToggle, View.OnClickListener rowClick) {
         LinearLayout card = settingsCard();
+        card.setTag(new String[]{title, subtitle == null ? "" : subtitle});
         card.setOrientation(LinearLayout.HORIZONTAL);
         card.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout col = new LinearLayout(this);
@@ -4108,6 +4592,7 @@ public class MainActivity extends Activity {
     LinearLayout settingsSliderRow(String title, String subtitle, int current, final int min, int max,
                                    final IntFormatter fmt, final IntConsumer onChange) {
         LinearLayout card = settingsCard();
+        card.setTag(new String[]{title, subtitle == null ? "" : subtitle});
         LinearLayout top = new LinearLayout(this);
         top.setOrientation(LinearLayout.HORIZONTAL);
         top.setGravity(Gravity.CENTER_VERTICAL);
@@ -4231,6 +4716,7 @@ public class MainActivity extends Activity {
         }
         plActionRow.setVisibility(mode == 3 && !inPl() ? View.VISIBLE : View.GONE);
         updateInfo();
+        onLibContextChanged();
     }
 
     void updateInfo() {
@@ -4371,7 +4857,11 @@ public class MainActivity extends Activity {
             if (c == null || !c.moveToPosition(p)) return v;
 
             boolean isSel = selecting && selectedKeys.contains(rowSelectionKey(c, m));
-            v.setBackgroundColor(isSel ? 0xFF1F2D35 : 0);
+            int rowBg = isSel ? 0xFF1F2D35 : 0;
+            if (!isSel && libHighlightKey != null && libHighlightKey.equals(rowSelectionKey(c, m))) {
+                rowBg = (ACC & 0x00FFFFFF) | 0x40000000;   // row picked from the search results
+            }
+            v.setBackgroundColor(rowBg);
 
             if (m == 0) {
                 hd.rm.setVisibility(View.GONE);
