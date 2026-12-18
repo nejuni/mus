@@ -2775,7 +2775,15 @@ public class MainActivity extends Activity {
         LinearLayout actSlot = new LinearLayout(this);
         actSlot.setOrientation(LinearLayout.VERTICAL);
         actSlot.setGravity(Gravity.CENTER);
-        actSlot.addView(actRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        // nudge the icon row down so it sits midway between the album line and the seek bar; the negative bottom
+        // margin cancels the nudge, so the seek bar / controls below keep their exact position
+        LinearLayout.LayoutParams actLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        actLp.topMargin = dp(12);
+        actLp.bottomMargin = -dp(12);
+        actSlot.setClipChildren(false);
+        nowPane.setClipChildren(false);
+        playerBody.setClipChildren(false);
+        actSlot.addView(actRow, actLp);
         nowPane.addView(actSlot, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
         playerBody.addView(nowPane, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
