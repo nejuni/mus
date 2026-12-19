@@ -2791,6 +2791,7 @@ public class MainActivity extends Activity {
         actSlot.setClipChildren(false);
         nowPane.setClipChildren(false);
         playerBody.setClipChildren(false);
+        qMain.setClipChildren(false);   // the pressed-state highlight reaches below the slot
         actSlot.addView(actRow, actLp);
         nowPane.addView(actSlot, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
         playerBody.addView(nowPane, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
