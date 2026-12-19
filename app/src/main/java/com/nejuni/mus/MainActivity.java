@@ -164,6 +164,12 @@ public class MainActivity extends Activity {
     // Now Playing / Queue / Lyrics + Settings UI
     boolean started, queueOpen, settingsOpen, progTicking, showTotalDuration;
     boolean lyricsBlurEnabled = true;
+    // lyrics page palettes: soft, low-glare backgrounds with a warm / cool tinted text colour instead of pure white
+    static final String[] LY_NAMES = {"Classic", "Warm Sepia", "Ink Blue", "Forest Moss"};
+    static final int[] LY_BG = {0xFF121212, 0xFF1C1713, 0xFF0E1623, 0xFF101915};
+    static final int[] LY_TXT = {0xFFFFFFFF, 0xFFF2E6D0, 0xFFD6E2F5, 0xFFD8E8DC};
+    int lyricsTheme = 0;
+    View lyTopFade, lyBotFade;
     int playerPage = PAGE_NOW;
     int dragPos = -1;
     String heroArtKey, lyricsLoadedUri;
@@ -252,6 +258,7 @@ public class MainActivity extends Activity {
         SleepTimer.fadeOutEnabled = prefs.getBoolean("sleepFade", true);
         showTotalDuration = prefs.getBoolean("showTotalDur", false);
         lyricsBlurEnabled = prefs.getBoolean("lyricsBlur", true);
+        lyricsTheme = Math.max(0, Math.min(LY_BG.length - 1, prefs.getInt("lyricsTheme", 0)));
         for (int i = 0; i < 5; i++) sortIdx[i] = prefs.getInt("sort" + i, 0);
         String s = prefs.getString("tree", null);
         if (s != null) {
@@ -2311,6 +2318,7 @@ public class MainActivity extends Activity {
             lyPrevPage = playerPage;
             if (playerPage == PAGE_LYRICS) lyricsChromeStart();
             else lyricsChromeRestore();
+            applyLyricsTheme();
         }
         if (pQueueBtn != null) pQueueBtn.setColor(playerPage == PAGE_QUEUE ? ACC : IconView.ICON);
         updateDockColors();
@@ -2535,6 +2543,7 @@ public class MainActivity extends Activity {
         queueOpen = false;
         lyricsChromeRestore();
         lyPrevPage = -1;
+        applyLyricsTheme();
         queueView.setVisibility(View.GONE);
         updateDockColors();
         updateBack();
@@ -3022,6 +3031,7 @@ public class MainActivity extends Activity {
 
         lyricsView = new LyricsView(this);
         lyricsView.setBlurEnabled(lyricsBlurEnabled);
+        lyricsView.setTint(LY_TXT[lyricsTheme]);
         lyricsView.setSeekListener(new LyricsView.SeekListener() {
             @Override
             public void onSeekToLine(long timeMs) {
@@ -3186,6 +3196,7 @@ public class MainActivity extends Activity {
         lyTopSolid.setBackgroundColor(BG);
         topS.addView(lyTopSolid, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(70)));
         View topFade = new View(this);
+        lyTopFade = topFade;
         topFade.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{BG, 0x00121212}));
         topS.addView(topFade, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, FADE));
         topS.setVisibility(View.GONE);
@@ -3194,6 +3205,7 @@ public class MainActivity extends Activity {
         LinearLayout botS = new LinearLayout(this);
         botS.setOrientation(LinearLayout.VERTICAL);
         View botFade = new View(this);
+        lyBotFade = botFade;
         botFade.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0x00121212, BG}));
         botS.addView(botFade, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, FADE));
         lyBotSolid = new View(this);
@@ -4598,6 +4610,80 @@ public class MainActivity extends Activity {
         updateBack();
     }
 
+    // Lyrics page colours: the whole page (background, scrims, dock, system-bar area) takes the chosen palette,
+    // every other screen keeps the normal dark theme.
+    void applyLyricsTheme() {
+        boolean on = queueOpen && playerPage == PAGE_LYRICS;
+        int bg = on ? LY_BG[lyricsTheme] : BG;
+        int clear = bg & 0x00FFFFFF;
+        if (queueView != null) queueView.setBackgroundColor(bg);
+        if (slideFrame != null) slideFrame.setBackgroundColor(bg);
+        if (dockBar != null) dockBar.setBackgroundColor(bg);
+        if (lyTopSolid != null) lyTopSolid.setBackgroundColor(bg);
+        if (lyBotSolid != null) lyBotSolid.setBackgroundColor(bg);
+        if (lyTopFade != null) lyTopFade.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{bg, clear}));
+        if (lyBotFade != null) lyBotFade.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{clear, bg}));
+        if (lyricsView != null) lyricsView.setTint(LY_TXT[lyricsTheme]);
+    }
+
+    // Settings: four tappable previews (Classic + three low-glare palettes)
+    LinearLayout lyricsThemeRow() {
+        LinearLayout card = settingsCard();
+        card.setTag(new String[]{"Lyrics background", "Soft colours that are easy on the eyes"});
+        TextView t = tv(15, FG, false);
+        t.setText("Lyrics background");
+        card.addView(t);
+        TextView s = tv(12, DIM, false);
+        s.setText("Tap a preview \u2014 it applies instantly on the Lyrics page");
+        s.setPadding(0, dp(2), 0, dp(10));
+        card.addView(s);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        for (int i = 0; i < LY_BG.length; i++) {
+            final int idx = i;
+            boolean sel = i == lyricsTheme;
+            LinearLayout cell = new LinearLayout(this);
+            cell.setOrientation(LinearLayout.VERTICAL);
+            cell.setGravity(Gravity.CENTER_HORIZONTAL);
+            LinearLayout sw = new LinearLayout(this);
+            sw.setOrientation(LinearLayout.VERTICAL);
+            sw.setGravity(Gravity.CENTER);
+            GradientDrawable g = new GradientDrawable();
+            g.setColor(LY_BG[i]);
+            g.setCornerRadius(dp(10));
+            g.setStroke(dp(2), sel ? ACC : 0xFF3A3A3A);
+            sw.setBackground(g);
+            TextView a = tv(14, LY_TXT[i], true);
+            a.setText("Lyrics");
+            a.setGravity(Gravity.CENTER);
+            sw.addView(a);
+            TextView b = tv(12, (LY_TXT[i] & 0x00FFFFFF) | 0x73000000, true);
+            b.setText("preview");
+            b.setGravity(Gravity.CENTER);
+            sw.addView(b);
+            cell.addView(sw, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(64)));
+            TextView n = tv(11, sel ? ACC : DIM, false);
+            n.setText(LY_NAMES[i]);
+            n.setGravity(Gravity.CENTER);
+            n.setPadding(0, dp(4), 0, 0);
+            cell.addView(n);
+            cell.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    lyricsTheme = idx;
+                    prefs.edit().putInt("lyricsTheme", idx).apply();
+                    applyLyricsTheme();
+                    rebuildSettingsRows();
+                }
+            });
+            LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+            cl.setMargins(dp(3), 0, dp(3), 0);
+            row.addView(cell, cl);
+        }
+        card.addView(row);
+        return card;
+    }
+
     void closeSettings() {
         setSettingsSearch(false);
         settingsOpen = false;
@@ -4628,6 +4714,7 @@ public class MainActivity extends Activity {
                     prefs.edit().putBoolean("lyricsBlur", checked).apply();
                     if (lyricsView != null) lyricsView.setBlurEnabled(checked);
                 }));
+        settingsContent.addView(lyricsThemeRow());
 
         // ---- Last.fm Scrobbling section ----
         final LastFmScrobbler.Config lc = LastFmScrobbler.config(this);
