@@ -2790,6 +2790,8 @@ public class MainActivity extends Activity {
         actLp.bottomMargin = -dp(12);
         actSlot.setClipChildren(false);
         nowPane.setClipChildren(false);
+        nowPane.setClipToPadding(false);   // nowPane has bottom padding, which would otherwise clip the pressed highlight
+        actSlot.setClipToPadding(false);
         playerBody.setClipChildren(false);
         qMain.setClipChildren(false);   // the pressed-state highlight reaches below the slot
         actSlot.addView(actRow, actLp);
