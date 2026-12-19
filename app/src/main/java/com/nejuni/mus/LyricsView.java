@@ -61,6 +61,16 @@ final class LyricsView extends View {
     private final TextPaint backPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     private final TextPaint emptyPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     private final Paint dotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    // lyric text colour (the "white" of the lyrics); changed from Settings > Lyrics background
+    private int tr = 255, tg = 255, tb = 255;
+
+    public void setTint(int rgb) {
+        tr = Color.red(rgb);
+        tg = Color.green(rgb);
+        tb = Color.blue(rgb);
+        dotPaint.setColor(Color.rgb(tr, tg, tb));
+        invalidate();
+    }
     private final Paint dstInPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final PorterDuffXfermode dstInMode = new PorterDuffXfermode(PorterDuff.Mode.DST_IN);
     private final Lyrics.CharGrowth charGrowth = new Lyrics.CharGrowth();
@@ -530,12 +540,12 @@ final class LyricsView extends View {
             } else if (data.synced && i == activeIdx) {
                 // Line-synced active row: solid bright white
                 textPaint.setMaskFilter(null);
-                textPaint.setColor(Color.argb(Math.round(rowAlpha * 255f), 255, 255, 255));
+                textPaint.setColor(Color.argb(Math.round(rowAlpha * 255f), tr, tg, tb));
                 sl.draw(cv);
             } else {
                 // Inactive or plain line with distance falloff + optional blur
                 textPaint.setMaskFilter(blurFilter);
-                textPaint.setColor(Color.argb(Math.round(rowAlpha * 255f), 255, 255, 255));
+                textPaint.setColor(Color.argb(Math.round(rowAlpha * 255f), tr, tg, tb));
                 sl.draw(cv);
                 textPaint.setMaskFilter(null);
             }
@@ -559,7 +569,7 @@ final class LyricsView extends View {
                     if (playing) needsMoreFrames = true;
                 } else {
                     backPaint.setMaskFilter(blurFilter);
-                    backPaint.setColor(Color.argb(Math.round(bgAlpha * 255f), 255, 255, 255));
+                    backPaint.setColor(Color.argb(Math.round(bgAlpha * 255f), tr, tg, tb));
                     bgSl.draw(cv);
                     backPaint.setMaskFilter(null);
                 }
@@ -603,7 +613,7 @@ final class LyricsView extends View {
 
         // 1) Dim copy
         tp.setMaskFilter(null);
-        tp.setColor(Color.argb(Math.round(groupAlpha * UNSUNG_ALPHA * 255f), 255, 255, 255));
+        tp.setColor(Color.argb(Math.round(groupAlpha * UNSUNG_ALPHA * 255f), tr, tg, tb));
         if (lifted) {
             drawRisen(cv, sl, line, pos, tp);
         } else {
@@ -616,7 +626,7 @@ final class LyricsView extends View {
         }
 
         // 3) Lit foreground sweep per visual line
-        tp.setColor(Color.argb(Math.round(groupAlpha * 255f), 255, 255, 255));
+        tp.setColor(Color.argb(Math.round(groupAlpha * 255f), tr, tg, tb));
         if (pos >= line.endMs) {
             if (lifted) drawRisen(cv, sl, line, pos, tp);
             else sl.draw(cv);
@@ -655,7 +665,7 @@ final class LyricsView extends View {
 
                 int glowA = Math.min(255, Math.round(charGrowth.bloom * GLOW_ALPHA * groupAlpha * 255f));
                 if (glowA <= 2) continue;
-                glowPaint.setColor(Color.argb(glowA, 255, 255, 255));
+                glowPaint.setColor(Color.argb(glowA, tr, tg, tb));
 
                 cv.save();
                 cv.clipRect(from - overhang + dx - glowRoomPx * 0.6f,

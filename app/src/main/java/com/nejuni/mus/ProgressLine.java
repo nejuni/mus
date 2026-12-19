@@ -15,7 +15,7 @@ final class ProgressLine extends View {
 
     ProgressLine(Context c) {
         super(c);
-        track.setColor(0xFF37474F);
+        track.setColor(MainActivity.TRACK);
         fill.setColor(MainActivity.ACC);
     }
 

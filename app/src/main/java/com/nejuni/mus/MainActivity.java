@@ -82,7 +82,46 @@ public class MainActivity extends Activity {
     static final int PAGE_LYRICS = 2;
     static final int FAV_COLOR = 0xFFFF6B6B;
 
-    static final int BG = 0xFF121212, FG = 0xFFEEEEEE, DIM = 0xFF9E9E9E, ACC = 0xFF4FC3F7, CARD = 0xFF1E1E1E;
+    // ---- app themes: switchable palette (applied in onCreate, before the UI is built) ----
+    static int BG = 0xFF121212, FG = 0xFFEEEEEE, DIM = 0xFF9E9E9E, ACC = 0xFF4FC3F7, CARD = 0xFF1E1E1E;
+    static int TRACK = 0xFF37474F, LINE = 0xFF3A3A3A, SEL = 0xFF263238, ROWSEL = 0xFF1F2D35, LYTINT = 0xFFFFFFFF;
+    static final String[] TH_NAMES = {"Classic", "Warm Sepia", "Ink Blue", "Forest Moss", "Midnight Purple",
+            "Rose Dusk", "Ocean Teal", "Slate", "AMOLED Black"};
+    //                              bg          card        text        dim         accent      lyric text
+    static final int[][] TH = {
+            {0xFF121212, 0xFF1E1E1E, 0xFFEEEEEE, 0xFF9E9E9E, 0xFF4FC3F7, 0xFFFFFFFF},
+            {0xFF1C1713, 0xFF2A231D, 0xFFEFE4D2, 0xFFA39382, 0xFFE0A96D, 0xFFF2E6D0},
+            {0xFF0E1623, 0xFF172336, 0xFFDCE6F5, 0xFF8A9BB5, 0xFF6EA8FE, 0xFFD6E2F5},
+            {0xFF101915, 0xFF1A2822, 0xFFDDEBE1, 0xFF8FA89A, 0xFF7BD389, 0xFFD8E8DC},
+            {0xFF15111F, 0xFF211B30, 0xFFE6DFF5, 0xFF9A8FB5, 0xFFB794F6, 0xFFE3D9F7},
+            {0xFF1D1417, 0xFF2B1D22, 0xFFF3E0E5, 0xFFA88C95, 0xFFF28BA8, 0xFFF5E1E7},
+            {0xFF0F1A1C, 0xFF18282B, 0xFFD9ECEE, 0xFF86A3A7, 0xFF4DD0E1, 0xFFD4EAEC},
+            {0xFF1A1D21, 0xFF262A30, 0xFFE1E5EA, 0xFF8D96A3, 0xFF7FB7BE, 0xFFE1E5EA},
+            {0xFF000000, 0xFF111111, 0xFFE6E6E6, 0xFF8A8A8A, 0xFF4FC3F7, 0xFFF0F0F0},
+    };
+    static int themeIdx = 0;
+
+    static int mixColor(int a, int b, float t) {
+        int r = Math.round(((a >> 16) & 255) * (1 - t) + ((b >> 16) & 255) * t);
+        int g = Math.round(((a >> 8) & 255) * (1 - t) + ((b >> 8) & 255) * t);
+        int bl = Math.round((a & 255) * (1 - t) + (b & 255) * t);
+        return 0xFF000000 | (r << 16) | (g << 8) | bl;
+    }
+
+    static void applyTheme(int i) {
+        themeIdx = Math.max(0, Math.min(TH.length - 1, i));
+        int[] t = TH[themeIdx];
+        BG = t[0];
+        CARD = t[1];
+        FG = t[2];
+        DIM = t[3];
+        ACC = t[4];
+        LYTINT = t[5];
+        TRACK = mixColor(BG, FG, 0.22f);
+        LINE = mixColor(BG, FG, 0.16f);
+        SEL = mixColor(CARD, ACC, 0.16f);
+        ROWSEL = mixColor(BG, ACC, 0.14f);
+    }
     static final String[] TABS = {"ALBUMS", "ARTISTS", "SONGS", "PLAYLISTS", "FOLDERS"};
     static final int[] TAB_ORDER = {2, 0, 1, 3, 4};
     // one linear swipe sequence that matches the bottom dock exactly:
@@ -164,6 +203,7 @@ public class MainActivity extends Activity {
     // Now Playing / Queue / Lyrics + Settings UI
     boolean started, queueOpen, settingsOpen, progTicking, showTotalDuration;
     boolean lyricsBlurEnabled = true;
+    View lyTopFade, lyBotFade;
     int playerPage = PAGE_NOW;
     int dragPos = -1;
     String heroArtKey, lyricsLoadedUri;
@@ -249,6 +289,7 @@ public class MainActivity extends Activity {
         db = Db.get(this);
         am = getSystemService(AudioManager.class);
         prefs = getSharedPreferences("p", MODE_PRIVATE);
+        applyTheme(prefs.getInt("theme", 0));
         SleepTimer.fadeOutEnabled = prefs.getBoolean("sleepFade", true);
         showTotalDuration = prefs.getBoolean("showTotalDur", false);
         lyricsBlurEnabled = prefs.getBoolean("lyricsBlur", true);
@@ -259,6 +300,15 @@ public class MainActivity extends Activity {
             if (hasPerm(u)) tree = u;
         }
         buildUi();
+        if (prefs.getBoolean("reopenSettings", false)) {
+            prefs.edit().putBoolean("reopenSettings", false).apply();
+            h.post(new Runnable() {
+                @Override
+                public void run() {
+                    openSettings();
+                }
+            });
+        }
         Player.restoreIfNeeded(this);
         refreshUi();
         reload();
@@ -2951,7 +3001,7 @@ public class MainActivity extends Activity {
         qUndoBar.setGravity(Gravity.CENTER_VERTICAL);
         qUndoBar.setPadding(dp(16), dp(8), dp(12), dp(8));
         GradientDrawable uBg = new GradientDrawable();
-        uBg.setColor(0xFF263238);
+        uBg.setColor(SEL);
         uBg.setCornerRadius(dp(12));
         qUndoBar.setBackground(uBg);
         qUndoBar.setVisibility(View.GONE);
@@ -3022,6 +3072,7 @@ public class MainActivity extends Activity {
 
         lyricsView = new LyricsView(this);
         lyricsView.setBlurEnabled(lyricsBlurEnabled);
+        lyricsView.setTint(LYTINT);
         lyricsView.setSeekListener(new LyricsView.SeekListener() {
             @Override
             public void onSeekToLine(long timeMs) {
@@ -3041,7 +3092,7 @@ public class MainActivity extends Activity {
         bottom.setGravity(Gravity.CENTER_HORIZONTAL);
         bottom.setPadding(dp(20), dp(6), dp(20), dp(6));
 
-        pSeek = new SeekCapsule(this, ACC, 0xFF37474F);
+        pSeek = new SeekCapsule(this, ACC, TRACK);
         pSeek.setListener(new SeekCapsule.Listener() {
             @Override
             public void onChanged(float fraction, boolean fromUser) {
@@ -3137,7 +3188,7 @@ public class MainActivity extends Activity {
         volRow.addView(new IconView(this, "Volume down", IconView.VOL_LOW).setScale(0.8f).decorative(),
                 new LinearLayout.LayoutParams(dp(26), dp(28)));
 
-        pVolume = new SeekCapsule(this, 0xFFE0E0E0, 0xFF37474F);
+        pVolume = new SeekCapsule(this, 0xFFE0E0E0, TRACK);
         pVolume.setListener(new SeekCapsule.Listener() {
             @Override
             public void onChanged(float fraction, boolean fromUser) {
@@ -3186,7 +3237,8 @@ public class MainActivity extends Activity {
         lyTopSolid.setBackgroundColor(BG);
         topS.addView(lyTopSolid, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(70)));
         View topFade = new View(this);
-        topFade.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{BG, 0x00121212}));
+        lyTopFade = topFade;
+        topFade.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{BG, BG & 0x00FFFFFF}));
         topS.addView(topFade, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, FADE));
         topS.setVisibility(View.GONE);
         lyTopScrim = topS;
@@ -3194,7 +3246,8 @@ public class MainActivity extends Activity {
         LinearLayout botS = new LinearLayout(this);
         botS.setOrientation(LinearLayout.VERTICAL);
         View botFade = new View(this);
-        botFade.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0x00121212, BG}));
+        lyBotFade = botFade;
+        botFade.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{BG & 0x00FFFFFF, BG}));
         botS.addView(botFade, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, FADE));
         lyBotSolid = new View(this);
         lyBotSolid.setBackgroundColor(BG);
@@ -3374,7 +3427,7 @@ public class MainActivity extends Activity {
 
     View resultDivider() {
         View div = new View(this);
-        div.setBackgroundColor(0xFF3A3A3A);
+        div.setBackgroundColor(LINE);
         div.setLayoutParams(dividerLp());
         return div;
     }
@@ -3698,7 +3751,7 @@ public class MainActivity extends Activity {
             if (!qMatch(t)) continue;
             if (n > 0) {
                 View div = new View(this);
-                div.setBackgroundColor(0xFF3A3A3A);
+                div.setBackgroundColor(LINE);
                 LinearLayout.LayoutParams dl = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1);
                 dl.setMargins(dp(12), 0, dp(12), 0);
                 qResults.addView(div, dl);
@@ -3971,7 +4024,7 @@ public class MainActivity extends Activity {
         chip = tv(13, FG, false);
         chip.setPadding(dp(12), dp(6), dp(12), dp(6));
         GradientDrawable cg = new GradientDrawable();
-        cg.setColor(0xFF263238);
+        cg.setColor(SEL);
         cg.setCornerRadius(dp(16));
         chip.setBackground(cg);
         chip.setSingleLine(true);
@@ -4247,7 +4300,7 @@ public class MainActivity extends Activity {
         GradientDrawable fabBg = new GradientDrawable();
         fabBg.setShape(GradientDrawable.OVAL);
         fabBg.setColor(CARD);
-        fabBg.setStroke(dp(1), 0xFF2E2E2E);
+        fabBg.setStroke(dp(1), LINE);
         searchFab.setBackground(new android.graphics.drawable.RippleDrawable(
                 android.content.res.ColorStateList.valueOf(0x33FFFFFF), fabBg,
                 new android.graphics.drawable.ShapeDrawable(new android.graphics.drawable.shapes.OvalShape())));
@@ -4598,6 +4651,75 @@ public class MainActivity extends Activity {
         updateBack();
     }
 
+    // Settings: tappable theme previews (3 per row). The theme recolours the whole app, so the screen is recreated.
+    LinearLayout themeRow() {
+        LinearLayout card = settingsCard();
+        card.setTag(new String[]{"Theme", "Colors for the whole app"});
+        TextView t = tv(15, FG, false);
+        t.setText("Theme");
+        card.addView(t);
+        TextView s = tv(12, DIM, false);
+        s.setText("Colors for the whole app \u2014 tap a preview to apply");
+        s.setPadding(0, dp(2), 0, dp(10));
+        card.addView(s);
+        LinearLayout row = null;
+        for (int i = 0; i < TH.length; i++) {
+            if (i % 3 == 0) {
+                row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                card.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            }
+            final int idx = i;
+            boolean sel = i == themeIdx;
+            int[] p = TH[i];
+            LinearLayout cell = new LinearLayout(this);
+            cell.setOrientation(LinearLayout.VERTICAL);
+            cell.setGravity(Gravity.CENTER_HORIZONTAL);
+            LinearLayout sw = new LinearLayout(this);
+            sw.setOrientation(LinearLayout.VERTICAL);
+            sw.setGravity(Gravity.CENTER);
+            GradientDrawable g = new GradientDrawable();
+            g.setColor(p[0]);
+            g.setCornerRadius(dp(10));
+            g.setStroke(dp(2), sel ? p[4] : mixColor(p[0], p[2], 0.2f));
+            sw.setBackground(g);
+            TextView a = tv(14, p[2], true);
+            a.setText("Theme");
+            a.setGravity(Gravity.CENTER);
+            sw.addView(a);
+            TextView b = tv(12, p[3], false);
+            b.setText("preview");
+            b.setGravity(Gravity.CENTER);
+            sw.addView(b);
+            View bar = new View(this);
+            GradientDrawable bg2 = new GradientDrawable();
+            bg2.setColor(p[4]);
+            bg2.setCornerRadius(dp(3));
+            bar.setBackground(bg2);
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(dp(30), dp(5));
+            blp.topMargin = dp(6);
+            sw.addView(bar, blp);
+            cell.addView(sw, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(76)));
+            TextView n = tv(11, sel ? ACC : DIM, false);
+            n.setText(TH_NAMES[i]);
+            n.setGravity(Gravity.CENTER);
+            n.setPadding(0, dp(4), 0, dp(8));
+            cell.addView(n);
+            cell.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (idx == themeIdx) return;
+                    prefs.edit().putInt("theme", idx).putBoolean("reopenSettings", true).apply();
+                    recreate();   // rebuild the UI with the new palette
+                }
+            });
+            LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+            cl.setMargins(dp(3), 0, dp(3), 0);
+            row.addView(cell, cl);
+        }
+        return card;
+    }
+
     void closeSettings() {
         setSettingsSearch(false);
         settingsOpen = false;
@@ -4608,6 +4730,10 @@ public class MainActivity extends Activity {
     void rebuildSettingsRows() {
         if (settingsContent == null) return;
         settingsContent.removeAllViews();
+
+        // ---- Appearance ----
+        settingsContent.addView(settingsHeader("APPEARANCE"));
+        settingsContent.addView(themeRow());
 
         // ---- Library section ----
         settingsContent.addView(settingsHeader("LIBRARY"));
@@ -5081,7 +5207,7 @@ public class MainActivity extends Activity {
             if (c == null || !c.moveToPosition(p)) return v;
 
             boolean isSel = selecting && selectedKeys.contains(rowSelectionKey(c, m));
-            int rowBg = isSel ? 0xFF1F2D35 : 0;
+            int rowBg = isSel ? ROWSEL : 0;
             if (!isSel && libHighlightKey != null && libHighlightKey.equals(hlKey(c, m))) {
                 rowBg = (ACC & 0x00FFFFFF) | 0x40000000;   // row picked from the search results
             }
