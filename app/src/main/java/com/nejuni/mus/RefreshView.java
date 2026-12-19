@@ -33,7 +33,7 @@ final class RefreshView extends View {
             p.setStrokeJoin(Paint.Join.ROUND);
         }
         line.setColor(IconView.ICON);
-        track.setColor(0xFF37474F);
+        track.setColor(MainActivity.TRACK);
         arc.setColor(MainActivity.ACC);
         txt.setColor(MainActivity.ACC);
         txt.setTextAlign(Paint.Align.CENTER);
