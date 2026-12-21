@@ -2,7 +2,18 @@ name: Build APK
 on:
   push:
     branches: [ main, master ]
+  # runs for every pull request, whatever branch it comes from or targets
+  pull_request:
+    types: [ opened, synchronize, reopened, ready_for_review ]
   workflow_dispatch:
+
+permissions:
+  contents: read
+
+# a new push to the same PR / branch cancels the older, now outdated run
+concurrency:
+  group: build-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 jobs:
   build:
     # pinned so the label migration to a newer Ubuntu image can't change the build
@@ -107,3 +118,4 @@ jobs:
           path: mus.apk
           archive: false
           if-no-files-found: error
+
