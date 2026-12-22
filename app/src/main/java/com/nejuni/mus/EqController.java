@@ -7,6 +7,9 @@ import android.content.SharedPreferences;
 import android.graphics.Typeface;
 import android.media.audiofx.BassBoost;
 import android.media.audiofx.Equalizer;
+import android.media.audiofx.LoudnessEnhancer;
+import android.net.Uri;
+import android.util.LruCache;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -25,8 +28,12 @@ import android.widget.Toast;
 final class EqController {
     private static Equalizer eq;
     private static BassBoost bass;
+    private static LoudnessEnhancer loudness;
     private static int sessionId;
     private static boolean enabled;
+    private static boolean loudnessEnabled = true;
+    private static int loudnessTargetMb = 250;
+    private static String activeTrackUri;
     private static int bassStrength; // 0..1000
     private static short[] customLevels;
     private static int numBands = 5;
@@ -34,6 +41,7 @@ final class EqController {
     private static String[] presetNames = new String[0];
     private static int selectedPreset = -1; // -1 = custom
     private static boolean prefsLoaded;
+    private static final LruCache<String, Integer> RG_CACHE = new LruCache<>(64);
 
     private EqController() {
     }
@@ -47,6 +55,7 @@ final class EqController {
         prefsLoaded = true;
         SharedPreferences p = prefs(c);
         enabled = p.getBoolean("on", false);
+        loudnessEnabled = p.getBoolean("loudness", true);
         bassStrength = Math.max(0, Math.min(1000, p.getInt("bass", 0)));
         selectedPreset = p.getInt("preset", -1);
         String levelsStr = p.getString("levels", null);
@@ -65,6 +74,7 @@ final class EqController {
     static synchronized void savePrefs(Context c) {
         SharedPreferences.Editor ed = prefs(c).edit()
                 .putBoolean("on", enabled)
+                .putBoolean("loudness", loudnessEnabled)
                 .putInt("bass", bassStrength)
                 .putInt("preset", selectedPreset);
         if (customLevels != null && customLevels.length > 0) {
@@ -79,15 +89,43 @@ final class EqController {
     }
 
     static synchronized void attach(Context c, int audioSessionId) {
+        attach(c, audioSessionId, null);
+    }
+
+    static synchronized void attach(final Context c, final int audioSessionId, final String trackUri) {
         loadPrefs(c);
         if (audioSessionId <= 0) return;
         if (sessionId != audioSessionId) {
             release();
             sessionId = audioSessionId;
         }
-        if (!enabled) return;
-        ensureEffects();
-        applyAll();
+        activeTrackUri = trackUri;
+        loudnessTargetMb = 250;
+        if (trackUri != null && !trackUri.isEmpty()) {
+            Integer cachedMb = RG_CACHE.get(trackUri);
+            if (cachedMb != null) {
+                loudnessTargetMb = cachedMb;
+            } else {
+                final Context app = c.getApplicationContext();
+                new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        int mb = readReplayGainMb(app, trackUri);
+                        RG_CACHE.put(trackUri, mb);
+                        synchronized (EqController.class) {
+                            if (trackUri.equals(activeTrackUri) && sessionId == audioSessionId) {
+                                loudnessTargetMb = mb;
+                                applyLoudnessOnly();
+                            }
+                        }
+                    }
+                }, "rg-scan").start();
+            }
+        }
+        if (enabled || loudnessEnabled) {
+            ensureEffects(enabled);
+            applyAll();
+        }
     }
 
     static synchronized void release() {
@@ -105,6 +143,14 @@ final class EqController {
             }
             bass = null;
         }
+        if (loudness != null) {
+            try {
+                loudness.release();
+            } catch (Exception ignored) {
+            }
+            loudness = null;
+        }
+        sessionId = 0;
     }
 
     static synchronized boolean isEnabled(Context c) {
@@ -112,34 +158,86 @@ final class EqController {
         return enabled;
     }
 
-    private static void ensureEffects() {
+    static synchronized boolean isLoudnessEnabled(Context c) {
+        loadPrefs(c);
+        return loudnessEnabled;
+    }
+
+    static synchronized void setLoudnessEnabled(Context c, boolean on) {
+        loadPrefs(c);
+        loudnessEnabled = on;
+        savePrefs(c);
+        if (sessionId > 0) {
+            if (on) ensureEffects(false);
+            applyLoudnessOnly();
+        }
+    }
+
+    private static void applyLoudnessOnly() {
+        if (loudness == null) return;
+        try {
+            loudness.setTargetGain(loudnessTargetMb);
+            loudness.setEnabled(loudnessEnabled);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static int readReplayGainMb(Context c, String uriStr) {
+        try (java.io.InputStream in = c.getContentResolver().openInputStream(Uri.parse(uriStr))) {
+            if (in == null) return 250;
+            byte[] buf = new byte[65536];
+            int n = in.read(buf);
+            if (n <= 0) return 250;
+            String s = new String(buf, 0, n, java.nio.charset.StandardCharsets.ISO_8859_1);
+            int idx = s.toUpperCase(java.util.Locale.ROOT).indexOf("REPLAYGAIN_TRACK_GAIN");
+            if (idx >= 0) {
+                String tail = s.substring(idx, Math.min(s.length(), idx + 80));
+                java.util.regex.Matcher m = java.util.regex.Pattern.compile("([+-]?\\d+(?:\\.\\d+)?)\\s*dB",
+                        java.util.regex.Pattern.CASE_INSENSITIVE).matcher(tail);
+                if (m.find()) {
+                    float db = Float.parseFloat(m.group(1));
+                    // Reference -14 LUFS target vs ReplayGain -18 LUFS baseline (+4 dB), bounded for safety.
+                    return Math.max(-600, Math.min(600, Math.round((db + 4.0f) * 100f)));
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return 250;
+    }
+
+    private static void ensureEffects(boolean includeEq) {
         if (sessionId <= 0) return;
         try {
-            if (eq == null) {
-                eq = new Equalizer(0, sessionId);
-                numBands = Math.max(1, (int) eq.getNumberOfBands());
-                short[] range = eq.getBandLevelRange();
-                if (range != null && range.length >= 2) {
-                    minLevel = range[0];
-                    maxLevel = range[1];
-                }
-                int pc = eq.getNumberOfPresets();
-                presetNames = new String[pc];
-                for (short i = 0; i < pc; i++) {
-                    presetNames[i] = eq.getPresetName(i);
-                }
-                if (customLevels == null || customLevels.length != numBands) {
-                    customLevels = new short[numBands];
-                    for (short i = 0; i < numBands; i++) {
-                        customLevels[i] = eq.getBandLevel(i);
+            if (includeEq) {
+                if (eq == null) {
+                    eq = new Equalizer(0, sessionId);
+                    numBands = Math.max(1, (int) eq.getNumberOfBands());
+                    short[] range = eq.getBandLevelRange();
+                    if (range != null && range.length >= 2) {
+                        minLevel = range[0];
+                        maxLevel = range[1];
+                    }
+                    int pc = eq.getNumberOfPresets();
+                    presetNames = new String[pc];
+                    for (short i = 0; i < pc; i++) {
+                        presetNames[i] = eq.getPresetName(i);
+                    }
+                    if (customLevels == null || customLevels.length != numBands) {
+                        customLevels = new short[numBands];
+                        for (short i = 0; i < numBands; i++) {
+                            customLevels[i] = eq.getBandLevel(i);
+                        }
                     }
                 }
+                if (bass == null) {
+                    bass = new BassBoost(0, sessionId);
+                }
             }
-            if (bass == null) {
-                bass = new BassBoost(0, sessionId);
+            if (loudnessEnabled && loudness == null) {
+                loudness = new LoudnessEnhancer(sessionId);
             }
         } catch (Exception e) {
-            release();
+            if (eq == null && bass == null && loudness == null) release();
         }
     }
 
@@ -167,6 +265,7 @@ final class EqController {
                     bass.setStrength((short) bassStrength);
                 }
             }
+            applyLoudnessOnly();
         } catch (Exception ignored) {
         }
     }
@@ -177,7 +276,7 @@ final class EqController {
             Toast.makeText(ctx, "Start playing a track to tune Equalizer", Toast.LENGTH_SHORT).show();
             return;
         }
-        ensureEffects();
+        ensureEffects(true);
         if (eq == null) {
             Toast.makeText(ctx, "Equalizer unavailable on this device", Toast.LENGTH_SHORT).show();
             return;
@@ -214,6 +313,7 @@ final class EqController {
 
         sw.setOnCheckedChangeListener((buttonView, isChecked) -> {
             enabled = isChecked;
+            if (isChecked) ensureEffects(true);
             applyAll();
             savePrefs(ctx);
             if (onStateChanged != null) onStateChanged.run();

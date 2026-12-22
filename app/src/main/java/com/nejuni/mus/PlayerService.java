@@ -43,9 +43,10 @@ public final class PlayerService extends Service {
 
     static volatile PlayerService inst;
 
-    private MediaPlayer mp;
-    private boolean prepared, pausedByFocus, fg, noisyReg, stopping;
-    private int errStreak, lastStartId, pendingSeekMs;
+    private MediaPlayer mp, nextMp;
+    private boolean prepared, nextPrepared, pausedByFocus, fg, noisyReg, stopping;
+    private int errStreak, lastStartId, pendingSeekMs, nextIndex = -1;
+    private String nextUri, lastHeroNotifUri;
     private static final long MEDIA_CLICK_WINDOW_MS = 380L;
     private float duckGain = 1f, fadeGain = 1f;
     private long lastSavedPosAt;
@@ -103,6 +104,7 @@ public final class PlayerService extends Service {
                         Player.paused = true;
                         Player.Track t = Player.cur();
                         LastFmScrobbler.onPlaybackState(PlayerService.this, false, t, duration());
+                        ListeningStats.onPlaybackState(PlayerService.this, false, t);
                         if (t != null) {
                             updateSession(t, false);
                             ensureForeground(t);
@@ -123,6 +125,7 @@ public final class PlayerService extends Service {
                         Player.paused = false;
                         Player.Track t = Player.cur();
                         LastFmScrobbler.onPlaybackState(PlayerService.this, true, t, duration());
+                        ListeningStats.onPlaybackState(PlayerService.this, true, t);
                         if (t != null) {
                             updateSession(t, true);
                             ensureForeground(t);
@@ -243,14 +246,17 @@ public final class PlayerService extends Service {
 
     @Override
     public void onTaskRemoved(Intent rootIntent) {
-        Player.stop();
-        stopSelf();
+        if (Player.isStopOnTaskRemoved(this)) {
+            Player.pauseForTaskRemoved();
+            stopSelf();
+        }
         super.onTaskRemoved(rootIntent);
     }
 
     @Override
     public void onDestroy() {
         LastFmScrobbler.onStop();
+        ListeningStats.onStop(this);
         h.removeCallbacksAndMessages(null);
         releasePlayer();
         unregisterNoisy();
@@ -333,7 +339,7 @@ public final class PlayerService extends Service {
                 if (mp != p) return;
                 prepared = true;
                 errStreak = 0;
-                EqController.attach(PlayerService.this, p.getAudioSessionId());
+                EqController.attach(PlayerService.this, p.getAudioSessionId(), t.uri);
                 if (pendingSeekMs > 0) {
                     try {
                         p.seekTo(Math.min(pendingSeekMs, Math.max(0, p.getDuration() - 500)));
@@ -345,8 +351,11 @@ public final class PlayerService extends Service {
                 if (autoStart) {
                     p.start();
                     LastFmScrobbler.onTrackStart(PlayerService.this, t, p.getDuration());
+                    ListeningStats.onTrackStart(PlayerService.this, t);
+                    prepareNextForGapless();
                 } else {
                     LastFmScrobbler.onStop();
+                    ListeningStats.onStop(PlayerService.this);
                 }
                 updateSession(t, autoStart);
                 ensureForeground(t);
@@ -356,7 +365,7 @@ public final class PlayerService extends Service {
         m.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
             @Override
             public void onCompletion(MediaPlayer p) {
-                if (mp == p) Player.onCompleted();
+                if (mp == p) handlePlayerCompleted(p);
             }
         });
         m.setOnErrorListener(new MediaPlayer.OnErrorListener() {
@@ -376,6 +385,148 @@ public final class PlayerService extends Service {
         ensureForeground(t);
         updateSession(t, false);
         Player.changed();
+    }
+
+    static void syncNextIfRunning() {
+        PlayerService s = inst;
+        if (s != null) {
+            s.h.post(new Runnable() {
+                @Override
+                public void run() {
+                    if (inst == s && s.prepared && !Player.paused) {
+                        s.prepareNextForGapless();
+                    }
+                }
+            });
+        }
+    }
+
+    private void releaseNextPlayer() {
+        MediaPlayer nmMp = nextMp;
+        nextMp = null;
+        nextPrepared = false;
+        nextIndex = -1;
+        nextUri = null;
+        if (mp != null && prepared) {
+            try {
+                mp.setNextMediaPlayer(null);
+            } catch (Exception ignored) {
+            }
+        }
+        if (nmMp != null) {
+            nmMp.setOnPreparedListener(null);
+            nmMp.setOnCompletionListener(null);
+            nmMp.setOnErrorListener(null);
+            try {
+                nmMp.release();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private void prepareNextForGapless() {
+        if (!Player.gaplessEnabled || SleepTimer.afterTrack || Player.repeat == Player.REPEAT_ONE || mp == null || !prepared) {
+            releaseNextPlayer();
+            return;
+        }
+        final int ni = Player.nextIndex();
+        final Player.Track nt = Player.nextTrack();
+        if (ni < 0 || nt == null || nt.uri == null || nt.uri.isEmpty()) {
+            releaseNextPlayer();
+            return;
+        }
+        if (nextMp != null && ni == nextIndex && nt.uri.equals(nextUri)) {
+            return;
+        }
+        releaseNextPlayer();
+        final MediaPlayer nmMp = new MediaPlayer();
+        nextMp = nmMp;
+        nextIndex = ni;
+        nextUri = nt.uri;
+        nextPrepared = false;
+        nmMp.setWakeMode(getApplicationContext(), PowerManager.PARTIAL_WAKE_LOCK);
+        nmMp.setAudioAttributes(attrs());
+        nmMp.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
+            @Override
+            public void onPrepared(MediaPlayer p) {
+                if (nextMp != p || mp == null || !prepared) {
+                    if (nextMp != p) {
+                        try {
+                            p.release();
+                        } catch (Exception ignored) {
+                        }
+                    }
+                    return;
+                }
+                nextPrepared = true;
+                try {
+                    mp.setNextMediaPlayer(p);
+                } catch (Exception e) {
+                    releaseNextPlayer();
+                }
+            }
+        });
+        nmMp.setOnErrorListener(new MediaPlayer.OnErrorListener() {
+            @Override
+            public boolean onError(MediaPlayer p, int what, int extra) {
+                if (nextMp == p) releaseNextPlayer();
+                return true;
+            }
+        });
+        try {
+            nmMp.setDataSource(this, Uri.parse(nt.uri));
+            nmMp.prepareAsync();
+        } catch (Exception e) {
+            releaseNextPlayer();
+        }
+    }
+
+    private void handlePlayerCompleted(MediaPlayer oldMp) {
+        if (!SleepTimer.afterTrack && Player.gaplessEnabled && Player.repeat != Player.REPEAT_ONE
+                && nextMp != null && nextPrepared && nextIndex == Player.nextIndex()) {
+            MediaPlayer promoted = nextMp;
+            final int promotedIndex = nextIndex;
+            nextMp = null;
+            nextPrepared = false;
+            nextIndex = -1;
+            nextUri = null;
+            mp = promoted;
+            prepared = true;
+            errStreak = 0;
+            promoted.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
+                @Override
+                public void onCompletion(MediaPlayer p) {
+                    if (mp == p) handlePlayerCompleted(p);
+                }
+            });
+            promoted.setOnErrorListener(new MediaPlayer.OnErrorListener() {
+                @Override
+                public boolean onError(MediaPlayer p, int what, int extra) {
+                    if (mp == p) postError();
+                    return true;
+                }
+            });
+            oldMp.setOnPreparedListener(null);
+            oldMp.setOnCompletionListener(null);
+            oldMp.setOnErrorListener(null);
+            try {
+                oldMp.release();
+            } catch (Exception ignored) {
+            }
+            Player.onGaplessAdvanced(promotedIndex);
+            Player.Track curT = Player.cur();
+            if (curT != null) {
+                EqController.attach(PlayerService.this, promoted.getAudioSessionId(), curT.uri);
+                applyPlayerVolume();
+                LastFmScrobbler.onTrackStart(PlayerService.this, curT, promoted.getDuration());
+                ListeningStats.onTrackStart(PlayerService.this, curT);
+                updateSession(curT, true);
+                ensureForeground(curT);
+                prepareNextForGapless();
+            }
+            return;
+        }
+        Player.onCompleted();
     }
 
     void seekTo(int ms) {
@@ -441,15 +592,18 @@ public final class PlayerService extends Service {
         pausedByFocus = false;
         Player.paused = p;
         LastFmScrobbler.onPlaybackState(this, !p, t, duration());
+        ListeningStats.onPlaybackState(this, !p, t);
         Player.restoredPosMs = position();
         Player.saveState();
         updateSession(t, !p);
         ensureForeground(t); // refreshes the pause / play icon
         Player.changed();
+        if (!p) prepareNextForGapless();
     }
 
     void shutdown() {
         LastFmScrobbler.onStop();
+        ListeningStats.onStop(this);
         stopping = true;
         h.removeCallbacks(sleepTick);
         h.removeCallbacks(mediaClickRun);
@@ -467,6 +621,7 @@ public final class PlayerService extends Service {
     }
 
     private void releasePlayer() {
+        releaseNextPlayer();
         EqController.release();
         MediaPlayer m = mp;
         mp = null;
@@ -492,6 +647,7 @@ public final class PlayerService extends Service {
                     s.lastSavedPosAt = now;
                     Player.restoredPosMs = p;
                     Player.saveState();
+                    ListeningStats.tick(s);
                 }
                 return p;
             }
@@ -623,7 +779,25 @@ public final class PlayerService extends Service {
 
     // ------------------------------------------------------------------ session + notification
 
-    private static Bitmap art(Player.Track t) {
+    private Bitmap art(final Player.Track t) {
+        if (t == null) return null;
+        Bitmap hero = ArtCache.cachedHero(t.uri);
+        if (hero != null) return hero;
+        if (t.uri != null && !t.uri.equals(lastHeroNotifUri)) {
+            lastHeroNotifUri = t.uri;
+            final String curUri = t.uri;
+            ArtCache.loadHeroBitmap(this, t.uri, t.akey, new ArtCache.BitmapCb() {
+                @Override
+                public void onReady(Bitmap b) {
+                    Player.Track now = Player.cur();
+                    if (now != null && curUri.equals(now.uri) && Player.active) {
+                        updateSession(now, !Player.paused && prepared && mp != null && mp.isPlaying());
+                        ensureForeground(now);
+                        MediaWidgetProvider.syncState(PlayerService.this);
+                    }
+                }
+            });
+        }
         try {
             if (t.akey == null) return null;
             File f = ArtCache.file(t.akey);

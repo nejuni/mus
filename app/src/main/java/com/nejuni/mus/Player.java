@@ -42,6 +42,8 @@ final class Player {
     static boolean active;
     static boolean paused;
     static boolean shuffle;
+    static boolean gaplessEnabled = true;
+    static boolean stopOnTaskRemoved = true;
     static int repeat = REPEAT_OFF;
     static int restoredPosMs;
     static boolean restoredPending;
@@ -53,7 +55,16 @@ final class Player {
     }
 
     static void bindContext(Context c) {
+        if (c == null) return;
         appCtx = c.getApplicationContext();
+        SharedPreferences appP = appCtx.getSharedPreferences("p", Context.MODE_PRIVATE);
+        gaplessEnabled = appP.getBoolean("gapless", true);
+        stopOnTaskRemoved = appP.getBoolean("stopOnTaskRemoved", true);
+    }
+
+    static boolean isStopOnTaskRemoved(Context c) {
+        bindContext(c);
+        return stopOnTaskRemoved;
     }
 
     static Track cur() {
@@ -63,6 +74,7 @@ final class Player {
     static void changed() {
         Runnable l = listener;
         if (l != null) l.run();
+        if (appCtx != null) MediaWidgetProvider.syncState(appCtx);
     }
 
     /** Replace the queue and start playing at {@code start}. */
@@ -109,6 +121,7 @@ final class Player {
         canonical.addAll(t);
         saveState();
         changed();
+        PlayerService.syncNextIfRunning();
     }
 
     /** Append to the end of the queue (starts playing if nothing is playing). */
@@ -123,6 +136,7 @@ final class Player {
         canonical.addAll(t);
         saveState();
         changed();
+        PlayerService.syncNextIfRunning();
     }
 
     static void toggleShuffle() {
@@ -158,10 +172,34 @@ final class Player {
         }
         saveState();
         changed();
+        PlayerService.syncNextIfRunning();
     }
 
     static void cycleRepeat() {
         repeat = (repeat + 1) % 3;
+        saveState();
+        changed();
+        PlayerService.syncNextIfRunning();
+    }
+
+    static int nextIndex() {
+        if (!active || queue.isEmpty()) return -1;
+        if (index + 1 < queue.size()) return index + 1;
+        if (repeat == REPEAT_ALL) return 0;
+        return -1;
+    }
+
+    static Track nextTrack() {
+        int ni = nextIndex();
+        return ni >= 0 && ni < queue.size() ? queue.get(ni) : null;
+    }
+
+    static void onGaplessAdvanced(int newIndex) {
+        if (newIndex < 0 || newIndex >= queue.size()) return;
+        index = newIndex;
+        paused = false;
+        restoredPending = false;
+        restoredPosMs = 0;
         saveState();
         changed();
     }
@@ -191,7 +229,8 @@ final class Player {
             index = 0;
             startCur(0);
         } else {
-            stop();
+            index = 0;
+            stop(true);
         }
     }
 
@@ -247,7 +286,8 @@ final class Player {
             index = 0;
             startCur(0);
         } else {
-            stop();
+            index = 0;
+            stop(true);
         }
     }
 
@@ -260,6 +300,7 @@ final class Player {
         else if (to <= index && index < from) index++;
         saveState();
         changed();
+        PlayerService.syncNextIfRunning();
     }
 
     static Track removeReturning(int i) {
@@ -268,7 +309,7 @@ final class Player {
         Track removed = queue.remove(i);
         canonical.remove(removed);
         if (queue.isEmpty()) {
-            stop();
+            clearQueue();
             return removed;
         }
         if (i < index) {
@@ -280,6 +321,7 @@ final class Player {
         }
         saveState();
         changed();
+        PlayerService.syncNextIfRunning();
         return removed;
     }
 
@@ -295,6 +337,7 @@ final class Player {
         if (!canonical.contains(t)) canonical.add(t);
         saveState();
         changed();
+        PlayerService.syncNextIfRunning();
     }
 
     static void clearUpcoming() {
@@ -304,6 +347,7 @@ final class Player {
         }
         saveState();
         changed();
+        PlayerService.syncNextIfRunning();
     }
 
     static boolean shuffleUpcoming() {
@@ -311,6 +355,7 @@ final class Player {
         Collections.shuffle(queue.subList(index + 1, queue.size()));
         saveState();
         changed();
+        PlayerService.syncNextIfRunning();
         return true;
     }
 
@@ -324,6 +369,7 @@ final class Player {
         }
         saveState();
         changed();
+        PlayerService.syncNextIfRunning();
         return true;
     }
 
@@ -366,7 +412,47 @@ final class Player {
     }
 
     static void stop() {
+        stop(true);
+    }
+
+    static void stop(boolean resetPosToZero) {
         LastFmScrobbler.onStop();
+        ListeningStats.onStop(appCtx);
+        SleepTimer.cancel();
+        if (queue.isEmpty()) {
+            clearQueue();
+            return;
+        }
+        if (index < 0 || index >= queue.size()) index = 0;
+        restoredPosMs = resetPosToZero ? 0 : Math.max(0, position());
+        active = true;
+        paused = true;
+        restoredPending = true;
+        saveState();
+        PlayerService s = PlayerService.inst;
+        if (s != null) s.shutdown();
+        changed();
+    }
+
+    static void pauseForTaskRemoved() {
+        if (!queue.isEmpty()) {
+            restoredPosMs = Math.max(0, position());
+        }
+        LastFmScrobbler.onStop();
+        ListeningStats.onStop(appCtx);
+        SleepTimer.cancel();
+        paused = true;
+        restoredPending = !queue.isEmpty();
+        active = !queue.isEmpty();
+        saveState();
+        PlayerService s = PlayerService.inst;
+        if (s != null) s.shutdown();
+        changed();
+    }
+
+    static void clearQueue() {
+        LastFmScrobbler.onStop();
+        ListeningStats.onStop(appCtx);
         active = false;
         paused = false;
         restoredPending = false;
@@ -381,14 +467,18 @@ final class Player {
         changed();
     }
 
-    /** The service died without us asking: forget live playback, keep last saved position. */
+    /** The service died without us asking: keep queue + last saved position intact. */
     static void reset() {
+        ListeningStats.onStop(appCtx);
+        if (!queue.isEmpty()) {
+            paused = true;
+            restoredPending = true;
+            active = true;
+        } else {
+            active = false;
+            paused = false;
+        }
         saveState();
-        active = false;
-        paused = false;
-        queue.clear();
-        canonical.clear();
-        index = -1;
         changed();
     }
 

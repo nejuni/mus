@@ -48,6 +48,7 @@ import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.animation.AccelerateInterpolator;
 import android.view.animation.DecelerateInterpolator;
+import android.view.animation.PathInterpolator;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.AdapterView;
@@ -78,6 +79,8 @@ public class MainActivity extends Activity {
     static final int REQ_TREE = 1;
     static final int REQ_CREATE_M3U = 2;
     static final int REQ_OPEN_M3U = 3;
+    static final int REQ_EXPORT_BACKUP = 4;
+    static final int REQ_IMPORT_BACKUP = 5;
     static final long FAV_PID = PlaylistStore.FAV_PID;
     static final int PAGE_NOW = 0;
     static final int PAGE_QUEUE = 1;
@@ -218,7 +221,7 @@ public class MainActivity extends Activity {
     List<Player.Track> pendingExportTracks;
 
     // Now Playing / Queue / Lyrics + Settings UI
-    boolean started, queueOpen, settingsOpen, progTicking, showTotalDuration;
+    boolean started, queueOpen, settingsOpen, historyOpen, progTicking, showTotalDuration;
     boolean lyricsBlurEnabled = true;
     boolean keepLyricsAwake = true;
     View lyTopFade, lyBotFade;
@@ -228,8 +231,13 @@ public class MainActivity extends Activity {
     Lyrics.Result curLyrics = Lyrics.Result.EMPTY;
     Player.Track undoTrack;
     int undoPos = -1;
-    LinearLayout queueView, settingsView, plActionRow, selectBarHost, nowPane, qPane, lyricsPane, qUndoBar;
-    LinearLayout settingsContent;
+    LinearLayout queueView, settingsView, historyView, plActionRow, selectBarHost, nowPane, qPane, lyricsPane, qUndoBar;
+    LinearLayout settingsContent, historySummaryBox;
+    android.widget.ListView historyList;
+    int historyTab = 0; // 0 = Recent, 1 = Most played
+    final ArrayList<ListeningStats.Entry> historyEntries = new ArrayList<>();
+    BaseAdapter historyAdapter;
+    TextView histTabRecent, histTabTop;
     FrameLayout playerBody;
     ImageView pArt, pStripArt;
     TextView playTv, qCount, qTimeLeft, qTimeRight, qTrackPos;
@@ -237,7 +245,7 @@ public class MainActivity extends Activity {
     SeekCapsule pSeek, pVolume;
     View playerBottom;
     IconView pPlayPauseBtn, pShuffleBtn, pRepeatBtn, pSleepBtn,
-            pFavBtn, pStripFavBtn, pQueueBtn, pLyricsBtn, pMoreBtn, pAddPlBtn, pEqBtn;
+            pFavBtn, pStripFavBtn, pQueueBtn, pLyricsBtn, pMoreBtn, pAddPlBtn, pEqBtn, pHistoryBtn;
     DragList qList, list;
     LyricsView lyricsView;
     QAdapter qAdapter;
@@ -267,9 +275,12 @@ public class MainActivity extends Activity {
     View lyTopScrim, lyBotScrim, lyTopSolid, lyBotSolid;
     LinearLayout lyStrip;
     boolean lyShown = true;
+    boolean lyTouchOnControls, lySwipeHandled;
+    float lyDownX, lyDownY;
     int lyPrevPage = -1;
     static final long LY_HIDE_MS = 3000L;
     static final int LY_STRIP_DROP = 28;   // dp the Lyrics song strip sits below the very top
+    static final PathInterpolator LY_EASING = new PathInterpolator(0.41f, 0f, 0.12f, 0.99f);
     final Runnable lyHideRun = new Runnable() {
         @Override
         public void run() {
@@ -331,9 +342,12 @@ public class MainActivity extends Activity {
             });
         }
         Player.restoreIfNeeded(this);
+        MediaWidgetProvider.syncState(this);
         refreshUi();
         reload();
         loadStats();
+        openQueue(PAGE_NOW);
+        handleExternalIntent(getIntent());
         if (tree == null) {
             pickFolder();
         } else if (!LibScanner.running()
@@ -341,6 +355,87 @@ public class MainActivity extends Activity {
             startScan();
         }
         if (LibScanner.running()) startTick();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleExternalIntent(intent);
+    }
+
+    void handleExternalIntent(final Intent intent) {
+        if (intent == null) return;
+        String action = intent.getAction();
+        if (Intent.ACTION_VIEW.equals(action) && intent.getData() != null) {
+            final Uri dataUri = intent.getData();
+            intent.setData(null);
+            ex.execute(new Runnable() {
+                @Override
+                public void run() {
+                    final Player.Track track = trackFromExternalUri(dataUri);
+                    if (track == null) {
+                        runOnUiThread(() -> Toast.makeText(MainActivity.this, "Cannot open audio file", Toast.LENGTH_SHORT).show());
+                        return;
+                    }
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            ArrayList<Player.Track> one = new ArrayList<>(1);
+                            one.add(track);
+                            Player.play(MainActivity.this, one, 0);
+                            openQueue(PAGE_NOW);
+                            askNotifications();
+                        }
+                    });
+                }
+            });
+        } else if (intent.getBooleanExtra("openNow", false)
+                || "android.intent.action.MUSIC_PLAYER".equals(action)) {
+            openQueue(PAGE_NOW);
+        }
+    }
+
+    private Player.Track trackFromExternalUri(Uri uri) {
+        if (uri == null) return null;
+        String uriStr = uri.toString();
+        // Reuse scanned DB metadata + .lrc link if already in the library
+        Cursor c = db.rawQuery("SELECT doc,title,artist,album,akey,dur,lrc_doc FROM songs WHERE doc=? LIMIT 1", new String[]{uriStr});
+        try {
+            if (c.moveToFirst()) {
+                Player.Track hit = trackFromCursor(c, 0, 1, 2, 3, 4, 5, 6);
+                if (hit != null) return hit;
+            }
+        } catch (Exception ignored) {
+        } finally {
+            c.close();
+        }
+        String title = leafName(uriStr);
+        int dot = title.lastIndexOf('.');
+        if (dot > 0) title = title.substring(0, dot);
+        String artist = "Unknown artist";
+        String album = "";
+        long dur = 0L;
+        android.media.MediaMetadataRetriever mmr = new android.media.MediaMetadataRetriever();
+        try {
+            mmr.setDataSource(this, uri);
+            String t = mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_TITLE);
+            String a = mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_ARTIST);
+            String al = mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_ALBUM);
+            String ds = mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION);
+            if (t != null && !t.trim().isEmpty()) title = t.trim();
+            if (a != null && !a.trim().isEmpty()) artist = a.trim();
+            if (al != null && !al.trim().isEmpty()) album = al.trim();
+            if (ds != null) dur = Long.parseLong(ds);
+        } catch (Throwable ignored) {
+        } finally {
+            try {
+                mmr.release();
+            } catch (Throwable ignored) {
+            }
+        }
+        if (title.isEmpty()) title = "Audio Track";
+        return new Player.Track(null, uriStr, null, title, artist, album, null, dur);
     }
 
     @Override
@@ -370,6 +465,9 @@ public class MainActivity extends Activity {
             if (imm != null) imm.hideSoftInputFromWindow(search.getWindowToken(), 0);
         }
         started = false;
+        if (Player.active && !Player.queue.isEmpty()) {
+            Player.saveState();
+        }
         updateKeepScreenOn();
         Player.listener = null;
         unregisterVolumeReceiver();
@@ -396,6 +494,10 @@ public class MainActivity extends Activity {
         if (settingsOpen) {
             if (settingsSearchVisible()) setSettingsSearch(false);
             else closeSettings();
+            return true;
+        }
+        if (historyOpen) {
+            closeHistory();
             return true;
         }
         if (queueOpen) {
@@ -891,7 +993,7 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 33) {
             if (backHelper == null) backHelper = new BackHelper();
             backHelper.set(this,
-                    settingsOpen || queueOpen || selecting || !navStack.isEmpty() || fArtist != null || fAlbum != null || fFolder != null || inPl(),
+                    settingsOpen || historyOpen || queueOpen || selecting || !navStack.isEmpty() || fArtist != null || fAlbum != null || fFolder != null || inPl(),
                     new Runnable() {
                         @Override
                         public void run() {
@@ -1005,6 +1107,43 @@ public class MainActivity extends Activity {
                         }
                     });
                 }
+            });
+            return;
+        }
+
+        if (req == REQ_EXPORT_BACKUP) {
+            ex.execute(() -> {
+                String msg;
+                try {
+                    msg = BackupManager.exportToUri(MainActivity.this, db, u);
+                } catch (Exception e) {
+                    msg = "Backup failed: " + e.getMessage();
+                }
+                final String outMsg = msg;
+                runOnUiThread(() -> Toast.makeText(MainActivity.this, outMsg, Toast.LENGTH_LONG).show());
+            });
+            return;
+        }
+
+        if (req == REQ_IMPORT_BACKUP) {
+            ex.execute(() -> {
+                String msg;
+                boolean ok = false;
+                try {
+                    msg = BackupManager.importFromUri(MainActivity.this, db, u);
+                    ok = true;
+                } catch (Exception e) {
+                    msg = "Restore failed: " + e.getMessage();
+                }
+                final String outMsg = msg;
+                final boolean importedOk = ok;
+                runOnUiThread(() -> {
+                    Toast.makeText(MainActivity.this, outMsg, Toast.LENGTH_LONG).show();
+                    if (importedOk) {
+                        prefs.edit().putBoolean("reopenSettings", true).apply();
+                        recreate();
+                    }
+                });
             });
             return;
         }
@@ -1687,6 +1826,7 @@ public class MainActivity extends Activity {
         boolean was = Player.active;
         if (how == 0) {
             Player.play(this, l, startAt);
+            openQueue(PAGE_NOW);
         } else if (how == 1) {
             Player.playNext(this, l);
             if (was) Toast.makeText(this, "Playing next", Toast.LENGTH_SHORT).show();
@@ -2184,6 +2324,7 @@ public class MainActivity extends Activity {
         int col = fav ? ACC : IconView.ICON;
         if (pFavBtn != null) pFavBtn.setType(icon).setColor(col);
         if (pStripFavBtn != null) pStripFavBtn.setType(icon).setColor(col);
+        MediaWidgetProvider.syncState(this);
     }
 
     void syncActionStates(Player.Track t) {
@@ -2438,6 +2579,9 @@ public class MainActivity extends Activity {
             pPageTitle.setText(playerPage == PAGE_QUEUE ? "Queue" : (playerPage == PAGE_LYRICS ? "" : "Now Playing"));
             pPageTitle.setVisibility(playerPage == PAGE_LYRICS ? View.INVISIBLE : View.VISIBLE);   // empty top bar on Lyrics
         }
+        if (pHistoryBtn != null) {
+            pHistoryBtn.setVisibility(playerPage == PAGE_LYRICS ? View.INVISIBLE : View.VISIBLE);
+        }
         if (lyricsView != null) lyricsView.setVisibility(playerPage == PAGE_LYRICS ? View.VISIBLE : View.GONE);
         if (lyStrip != null) lyStrip.setVisibility(playerPage == PAGE_LYRICS ? (lyShown ? View.VISIBLE : View.INVISIBLE) : View.GONE);
         if (playerPage == PAGE_LYRICS && qStack != null) qStack.post(new Runnable() {
@@ -2518,6 +2662,7 @@ public class MainActivity extends Activity {
     // One search icon, always searching what is on screen: settings, the queue (also from Now Playing / Lyrics),
     // or the current library tab (songs / albums / artists / folders / playlists).
     void onSearchFab() {
+        if (historyOpen) return;
         if (settingsOpen) {
             setSettingsSearch(!settingsSearchVisible());
             return;
@@ -2555,6 +2700,7 @@ public class MainActivity extends Activity {
             if (v == null) continue;
             v.animate().cancel();
             v.setAlpha(1f);
+            v.setTranslationY(0f);
             boolean scrim = v == lyTopScrim || v == lyBotScrim;
             if (scrim) v.setVisibility(onLyrics ? View.VISIBLE : View.GONE);
             else if (v == lyStrip) v.setVisibility(onLyrics ? View.VISIBLE : View.GONE);
@@ -2570,29 +2716,70 @@ public class MainActivity extends Activity {
         for (final View v : lyChromeViews()) {
             if (v == null) continue;
             v.animate().cancel();
+            boolean topEl = v == lyStrip || v == lyTopScrim;
+            float hiddenShift = topEl ? -dp(10) : dp(16);
             if (show) {
-                v.setVisibility(View.VISIBLE);
-                v.animate().alpha(1f).setDuration(220).start();
+                if (v.getVisibility() != View.VISIBLE) {
+                    v.setAlpha(0f);
+                    v.setTranslationY(hiddenShift);
+                    v.setVisibility(View.VISIBLE);
+                }
+                v.animate().alpha(1f).translationY(0f).setDuration(280).setInterpolator(LY_EASING).start();
             } else {
-                v.animate().alpha(0f).setDuration(320).withEndAction(new Runnable() {
-                    @Override
-                    public void run() {
-                        if (!lyShown) v.setVisibility(View.INVISIBLE);   // INVISIBLE keeps the layout, and drops touches
-                    }
-                }).start();
+                v.animate().alpha(0f).translationY(hiddenShift).setDuration(300).setInterpolator(LY_EASING)
+                        .withEndAction(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (!lyShown) v.setVisibility(View.INVISIBLE);   // INVISIBLE keeps the layout, and drops touches
+                            }
+                        }).start();
             }
         }
     }
 
     void lyricsChromeTouch(MotionEvent ev) {
-        if (!queueOpen || playerPage != PAGE_LYRICS || settingsOpen) return;
+        if (!queueOpen || playerPage != PAGE_LYRICS || settingsOpen || historyOpen) return;
         int a = ev.getActionMasked();
-        if (a == MotionEvent.ACTION_DOWN || a == MotionEvent.ACTION_MOVE) {
-            h.removeCallbacks(lyHideRun);
-            if (!lyShown) setLyricsChrome(true);
+        float rx = ev.getRawX(), ry = ev.getRawY();
+        if (a == MotionEvent.ACTION_DOWN) {
+            lyDownX = rx;
+            lyDownY = ry;
+            lySwipeHandled = false;
+            lyTouchOnControls = lyShown && (touchInView(playerBottom, rx, ry)
+                    || touchInView(dockBar, rx, ry)
+                    || touchInView(lyStrip, rx, ry)
+                    || touchInView(searchFab, rx, ry));
+            if (lyTouchOnControls) {
+                h.removeCallbacks(lyHideRun);
+            }
+        } else if (a == MotionEvent.ACTION_MOVE) {
+            if (lyTouchOnControls) {
+                h.removeCallbacks(lyHideRun);
+                return;
+            }
+            if (!lySwipeHandled) {
+                float dx = rx - lyDownX;
+                float dy = ry - lyDownY;
+                if (Math.abs(dy) > dp(24) && Math.abs(dy) > Math.abs(dx) * 1.3f) {
+                    lySwipeHandled = true;
+                    if (dy < 0) {
+                        // Finger swiping UP reveals controls smoothly + resets 3s auto-hide
+                        h.removeCallbacks(lyHideRun);
+                        setLyricsChrome(true);
+                        h.postDelayed(lyHideRun, LY_HIDE_MS);
+                    } else {
+                        // Finger swiping DOWN hides controls immediately
+                        h.removeCallbacks(lyHideRun);
+                        setLyricsChrome(false);
+                    }
+                }
+            }
         } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
-            h.removeCallbacks(lyHideRun);
-            h.postDelayed(lyHideRun, LY_HIDE_MS);
+            if (lyTouchOnControls || lyShown) {
+                h.removeCallbacks(lyHideRun);
+                h.postDelayed(lyHideRun, LY_HIDE_MS);
+            }
+            lyTouchOnControls = false;
         }
     }
 
@@ -2810,7 +2997,9 @@ public class MainActivity extends Activity {
 
         pEqBtn = ctl("Equalizer", IconView.EQ, 0.95f, v -> EqController.showDialog(MainActivity.this,
                 () -> syncActionStates(Player.cur())));
-        // (the equalizer button now lives in the Now Playing action row, before the three dots)
+        pHistoryBtn = ctl("History & Replay", IconView.HISTORY, 0.95f, v -> openHistory());
+        head.addView(pHistoryBtn, new LinearLayout.LayoutParams(dp(40), dp(40)));
+        // (the equalizer button lives in the Now Playing action row, before the three dots)
         qHeadFrame = new FrameLayout(this);
         qHeadFrame.addView(head, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         // extra room under the header (cancelled by the negative margin, so nothing else moves) lets the Lyrics song strip
@@ -3020,6 +3209,7 @@ public class MainActivity extends Activity {
             @Override
             public void onItemClick(AdapterView<?> p, View v, int pos, long id) {
                 Player.jump(qAdapter.realIndex(pos));
+                goPlayerPage(PAGE_NOW);
             }
         });
         FrameLayout qFrame = new FrameLayout(this);
@@ -4111,7 +4301,8 @@ public class MainActivity extends Activity {
         titles.addView(statsTv);
         top.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
 
-        // (folder / refresh / settings buttons were removed; the scan indicator view is kept but not shown)
+        IconView historyBtn = ctl("History & Replay", IconView.HISTORY, 0.95f, v -> openHistory());
+        top.addView(historyBtn, new LinearLayout.LayoutParams(dp(40), dp(40)));
         refresh = new RefreshView(this);
         root.addView(top);
 
@@ -4407,6 +4598,7 @@ public class MainActivity extends Activity {
         dockBar = buildDock();
         frame.addView(dockBar, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
         updateDockColors();
+        frame.addView(buildHistory(), new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         frame.addView(buildSettings(), new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         // search icon that stays on top of every screen (library, player, queue, settings)
@@ -4951,6 +5143,269 @@ public class MainActivity extends Activity {
         updateBack();
     }
 
+    // ------------------------------------------------------------------ History & Replay + Backup
+
+    void requestExportBackup() {
+        String date = new java.text.SimpleDateFormat("yyyyMMdd-HHmm", Locale.ROOT).format(new java.util.Date());
+        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("application/json");
+        i.putExtra(Intent.EXTRA_TITLE, "mus-backup-" + date + ".json");
+        try {
+            startActivityForResult(i, REQ_EXPORT_BACKUP);
+        } catch (Exception e) {
+            Toast.makeText(this, "Cannot open file saver", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    void requestImportBackup() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        i.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/json", "text/plain"});
+        try {
+            startActivityForResult(i, REQ_IMPORT_BACKUP);
+        } catch (Exception e) {
+            Toast.makeText(this, "Cannot open file picker", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    LinearLayout buildHistory() {
+        historyView = new LinearLayout(this);
+        historyView.setOrientation(LinearLayout.VERTICAL);
+        historyView.setBackgroundColor(BG);
+        historyView.setClickable(true);
+        historyView.setVisibility(View.GONE);
+
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.setPadding(dp(4), dp(6), dp(12), dp(6));
+        head.addView(ctl("Back", IconView.BACK, 1f, v -> closeHistory()),
+                new LinearLayout.LayoutParams(dp(44), dp(44)));
+        TextView hTitle = tv(18, FG, true);
+        hTitle.setText("History & Replay");
+        head.addView(hTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        TextView clearHist = tv(12, DIM, true);
+        clearHist.setText("Clear");
+        clearHist.setPadding(dp(10), dp(8), dp(10), dp(8));
+        clearHist.setOnClickListener(v -> new AlertDialog.Builder(MainActivity.this)
+                .setTitle("Clear listening history?")
+                .setMessage("Reset recent plays, play counts & Replay summary on this device.")
+                .setPositiveButton("Clear", (d, w) -> {
+                    ex.execute(() -> {
+                        ListeningStats.clearAll(db);
+                        runOnUiThread(this::loadHistoryData);
+                    });
+                })
+                .setNegativeButton("Cancel", null)
+                .show());
+        head.addView(clearHist);
+        historyView.addView(head);
+
+        historySummaryBox = new LinearLayout(this);
+        historySummaryBox.setOrientation(LinearLayout.VERTICAL);
+        historySummaryBox.setPadding(dp(16), dp(4), dp(16), dp(8));
+        historyView.addView(historySummaryBox);
+
+        LinearLayout tabRow = new LinearLayout(this);
+        tabRow.setOrientation(LinearLayout.HORIZONTAL);
+        tabRow.setPadding(dp(16), dp(2), dp(16), dp(6));
+        histTabRecent = tv(13, ACC, true);
+        histTabRecent.setText("RECENTLY PLAYED");
+        histTabRecent.setPadding(dp(6), dp(6), dp(16), dp(6));
+        histTabRecent.setOnClickListener(v -> {
+            historyTab = 0;
+            loadHistoryData();
+        });
+        histTabTop = tv(13, DIM, true);
+        histTabTop.setText("MOST PLAYED");
+        histTabTop.setPadding(dp(6), dp(6), dp(16), dp(6));
+        histTabTop.setOnClickListener(v -> {
+            historyTab = 1;
+            loadHistoryData();
+        });
+        tabRow.addView(histTabRecent);
+        tabRow.addView(histTabTop);
+        historyView.addView(tabRow);
+
+        historyList = new android.widget.ListView(this);
+        historyList.setDivider(null);
+        historyList.setDividerHeight(0);
+        historyAdapter = new BaseAdapter() {
+            @Override
+            public int getCount() {
+                return historyEntries.size();
+            }
+
+            @Override
+            public Object getItem(int position) {
+                return historyEntries.get(position);
+            }
+
+            @Override
+            public long getItemId(int position) {
+                return position;
+            }
+
+            @Override
+            public View getView(int position, View convertView, ViewGroup parent) {
+                LinearLayout row;
+                ImageView art;
+                TextView t1, t2, rightTv;
+                if (convertView == null) {
+                    row = new LinearLayout(MainActivity.this);
+                    row.setOrientation(LinearLayout.HORIZONTAL);
+                    row.setGravity(Gravity.CENTER_VERTICAL);
+                    row.setPadding(dp(16), dp(8), dp(16), dp(8));
+                    art = new ImageView(MainActivity.this);
+                    art.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                    art.setBackgroundColor(ARTBG);
+                    art.setOutlineProvider(new ViewOutlineProvider() {
+                        @Override
+                        public void getOutline(View v, Outline outline) {
+                            outline.setRoundRect(0, 0, v.getWidth(), v.getHeight(), dp(6));
+                        }
+                    });
+                    art.setClipToOutline(true);
+                    row.addView(art, new LinearLayout.LayoutParams(dp(44), dp(44)));
+
+                    LinearLayout col = new LinearLayout(MainActivity.this);
+                    col.setOrientation(LinearLayout.VERTICAL);
+                    col.setPadding(dp(12), 0, dp(8), 0);
+                    t1 = tv(14, FG, false);
+                    t1.setSingleLine(true);
+                    t1.setEllipsize(TextUtils.TruncateAt.END);
+                    t2 = tv(12, DIM, false);
+                    t2.setSingleLine(true);
+                    t2.setEllipsize(TextUtils.TruncateAt.END);
+                    col.addView(t1);
+                    col.addView(t2);
+                    row.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+
+                    rightTv = tv(11, DIM, false);
+                    row.addView(rightTv);
+                    row.setTag(new Object[]{art, t1, t2, rightTv});
+                } else {
+                    row = (LinearLayout) convertView;
+                    Object[] tag = (Object[]) row.getTag();
+                    art = (ImageView) tag[0];
+                    t1 = (TextView) tag[1];
+                    t2 = (TextView) tag[2];
+                    rightTv = (TextView) tag[3];
+                }
+                ListeningStats.Entry e = historyEntries.get(position);
+                t1.setText(e.title);
+                t2.setText(e.artist + (e.album.isEmpty() ? "" : " \u00B7 " + e.album));
+                if (historyTab == 0) {
+                    rightTv.setText(android.text.format.DateUtils.getRelativeTimeSpanString(
+                            e.timestampMs, System.currentTimeMillis(), android.text.format.DateUtils.MINUTE_IN_MILLIS));
+                } else {
+                    rightTv.setText(e.playCount + "x \u00B7 " + ListeningStats.fmtDuration(e.listenMs));
+                }
+                ArtCache.load(art, e.akey);
+                return row;
+            }
+        };
+        historyList.setAdapter(historyAdapter);
+        historyList.setOnItemClickListener((parent, view, position, id) -> {
+            if (position < 0 || position >= historyEntries.size()) return;
+            ArrayList<Player.Track> tracks = new ArrayList<>(historyEntries.size());
+            for (ListeningStats.Entry e : historyEntries) {
+                tracks.add(e.toTrack());
+            }
+            Player.play(MainActivity.this, tracks, position);
+            closeHistory();
+            openQueue(PAGE_NOW);
+            askNotifications();
+        });
+        historyView.addView(historyList, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        return historyView;
+    }
+
+    void openHistory() {
+        historyOpen = true;
+        historyView.setVisibility(View.VISIBLE);
+        if (searchFab != null) searchFab.setVisibility(View.GONE);
+        loadHistoryData();
+        updateBack();
+    }
+
+    void closeHistory() {
+        historyOpen = false;
+        historyView.setVisibility(View.GONE);
+        if (searchFab != null) {
+            boolean showFab = !(queueOpen && playerPage == PAGE_LYRICS && !lyShown);
+            searchFab.setVisibility(showFab ? View.VISIBLE : View.INVISIBLE);
+        }
+        updateBack();
+    }
+
+    LinearLayout replayMetricCard(String label, String value, String sub) {
+        LinearLayout card = settingsCard();
+        card.setPadding(dp(12), dp(10), dp(12), dp(10));
+        TextView lbl = tv(10, ACC, true);
+        lbl.setText(label);
+        card.addView(lbl);
+        TextView val = tv(14, FG, true);
+        val.setSingleLine(true);
+        val.setEllipsize(TextUtils.TruncateAt.END);
+        val.setText(value);
+        val.setPadding(0, dp(2), 0, 0);
+        card.addView(val);
+        if (sub != null && !sub.isEmpty()) {
+            TextView s = tv(11, DIM, false);
+            s.setSingleLine(true);
+            s.setEllipsize(TextUtils.TruncateAt.END);
+            s.setText(sub);
+            s.setPadding(0, dp(2), 0, 0);
+            card.addView(s);
+        }
+        return card;
+    }
+
+    void loadHistoryData() {
+        if (histTabRecent != null && histTabTop != null) {
+            histTabRecent.setTextColor(historyTab == 0 ? ACC : DIM);
+            histTabTop.setTextColor(historyTab == 1 ? ACC : DIM);
+        }
+        ex.execute(() -> {
+            final ListeningStats.ReplaySummary sum = ListeningStats.querySummary(db);
+            runOnUiThread(() -> {
+                if (historySummaryBox == null) return;
+                historySummaryBox.removeAllViews();
+
+                LinearLayout row1 = new LinearLayout(MainActivity.this);
+                row1.setOrientation(LinearLayout.HORIZONTAL);
+                LinearLayout c1 = replayMetricCard("TOTAL LISTENED", ListeningStats.fmtDuration(sum.totalListenMs),
+                        plural(sum.totalPlays, "play", "plays") + " \u00B7 " + plural(sum.uniqueSongs, "song", "songs"));
+                LinearLayout c2 = replayMetricCard("BIGGEST DAY", sum.biggestDay,
+                        sum.biggestDaySub.isEmpty() ? plural(sum.uniqueArtists, "artist", "artists") : sum.biggestDaySub);
+                LinearLayout.LayoutParams p1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+                p1.rightMargin = dp(4);
+                LinearLayout.LayoutParams p2 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+                p2.leftMargin = dp(4);
+                row1.addView(c1, p1);
+                row1.addView(c2, p2);
+                historySummaryBox.addView(row1);
+
+                LinearLayout row2 = new LinearLayout(MainActivity.this);
+                row2.setOrientation(LinearLayout.HORIZONTAL);
+                LinearLayout c3 = replayMetricCard("TOP ARTIST", sum.topArtist, sum.topArtistSub);
+                LinearLayout c4 = replayMetricCard("TOP ALBUM", sum.topAlbum, sum.topAlbumSub);
+                row2.addView(c3, p1);
+                row2.addView(c4, p2);
+                historySummaryBox.addView(row2);
+
+                historySummaryBox.addView(replayMetricCard("TOP SONG", sum.topSong, sum.topSongSub));
+
+                historyEntries.clear();
+                historyEntries.addAll(historyTab == 0 ? sum.recent : sum.mostPlayed);
+                if (historyAdapter != null) historyAdapter.notifyDataSetChanged();
+            });
+        });
+    }
+
     void rebuildSettingsRows() {
         if (settingsContent == null) return;
         settingsContent.removeAllViews();
@@ -4994,6 +5449,41 @@ public class MainActivity extends Activity {
                     prefs.edit().putBoolean("keepLyricsAwake", checked).apply();
                     updateKeepScreenOn();
                 }));
+        settingsContent.addView(settingsSwitchRow("Gapless playback",
+                "Seamless transitions between consecutive album tracks",
+                Player.gaplessEnabled, checked -> {
+                    Player.gaplessEnabled = checked;
+                    prefs.edit().putBoolean("gapless", checked).apply();
+                    PlayerService.syncNextIfRunning();
+                }));
+        settingsContent.addView(settingsSwitchRow("Loudness normalization",
+                "Balance volume across quiet & loud recordings",
+                EqController.isLoudnessEnabled(this), checked -> EqController.setLoudnessEnabled(MainActivity.this, checked)));
+        settingsContent.addView(settingsSwitchRow("Stop playback on swipe from Recents",
+                "Closing app stops music while keeping your queue saved",
+                Player.stopOnTaskRemoved, checked -> {
+                    Player.stopOnTaskRemoved = checked;
+                    prefs.edit().putBoolean("stopOnTaskRemoved", checked).apply();
+                }));
+        settingsContent.addView(settingsSwitchRow("Show total duration",
+                "Show track length instead of remaining time",
+                showTotalDuration, checked -> {
+                    showTotalDuration = checked;
+                    prefs.edit().putBoolean("showTotalDur", checked).apply();
+                    updateTimeLabels(Player.position(), Player.duration());
+                }));
+
+        // ---- Backup & History section ----
+        settingsContent.addView(settingsHeader("BACKUP & DATA"));
+        settingsContent.addView(settingsActionRow("Listening History & Replay",
+                "View play counts, top artists, albums & recent plays", v -> {
+                    closeSettings();
+                    openHistory();
+                }));
+        settingsContent.addView(settingsActionRow("Export backup (.json)",
+                "Save playlists, favourites, queue, settings & listening history", v -> requestExportBackup()));
+        settingsContent.addView(settingsActionRow("Import backup (.json)",
+                "Restore playlists, favourites, queue, settings & history", v -> requestImportBackup()));
 
         // ---- Last.fm Scrobbling section ----
         final LastFmScrobbler.Config lc = LastFmScrobbler.config(this);

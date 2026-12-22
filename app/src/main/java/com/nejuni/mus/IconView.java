@@ -21,7 +21,7 @@ final class IconView extends View {
             HEART = 19, HEART_FILLED = 20, INFO = 21, PLAYLIST_ADD = 22, EQ = 23,
             SETTINGS = 24, MORE = 25,
             SEARCH = 26, ALBUM = 27, ARTIST = 28, SONG = 29, PLAYLIST = 30, PLAYER = 31,
-            STAR = 32, STAR_FILLED = 33;
+            STAR = 32, STAR_FILLED = 33, HISTORY = 34;
 
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint fillP = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -392,6 +392,17 @@ final class IconView extends View {
                 a.moveTo(ox + 18.5f * u, oy + 17 * u);
                 a.lineTo(ox + 18.5f * u, oy + 8.5f * u);
                 a.lineTo(ox + 21.5f * u, oy + 10 * u);
+                cv.drawPath(a, p);
+                break;
+            case HISTORY:
+                rf.set(ox + 4.5f * u, oy + 4.5f * u, ox + 19.5f * u, oy + 19.5f * u);
+                a.addArc(rf, 200f, 300f);
+                a.moveTo(ox + 4.2f * u, oy + 6.5f * u);
+                a.lineTo(ox + 4.8f * u, oy + 10.2f * u);
+                a.lineTo(ox + 8.4f * u, oy + 9.2f * u);
+                a.moveTo(ox + 12 * u, oy + 8.2f * u);
+                a.lineTo(ox + 12 * u, oy + 12.2f * u);
+                a.lineTo(ox + 15 * u, oy + 14.2f * u);
                 cv.drawPath(a, p);
                 break;
             case BACK:

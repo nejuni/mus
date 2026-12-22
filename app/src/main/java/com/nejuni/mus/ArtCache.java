@@ -91,7 +91,80 @@ final class ArtCache {
         });
     }
 
-    /** Loads a sharper cover (up to 640px) only for the single active Now-Playing track, keeping RAM bounded. */
+    interface BitmapCb {
+        void onReady(Bitmap b);
+    }
+
+    static Bitmap cachedHero(String uriString) {
+        return uriString != null && uriString.equals(heroUri) && heroBitmap != null && !heroBitmap.isRecycled()
+                ? heroBitmap : null;
+    }
+
+    /** Decodes sharp cover art (>=512px) synchronously from embedded tags, falling back to 160px disk cache. */
+    private static Bitmap decodeHeroSync(Context ctx, String uriString, String fallbackKey) {
+        Bitmap cached = cachedHero(uriString);
+        if (cached != null) return cached;
+        Bitmap decoded = null;
+        if (uriString != null && !uriString.isEmpty()) {
+            MediaMetadataRetriever mmr = new MediaMetadataRetriever();
+            try {
+                mmr.setDataSource(ctx.getApplicationContext(), Uri.parse(uriString));
+                byte[] raw = mmr.getEmbeddedPicture();
+                if (raw != null && raw.length > 0) {
+                    BitmapFactory.Options o = new BitmapFactory.Options();
+                    o.inJustDecodeBounds = true;
+                    BitmapFactory.decodeByteArray(raw, 0, raw.length, o);
+                    int s = 1;
+                    while (o.outWidth / (s * 2) >= 768 && o.outHeight / (s * 2) >= 768) s *= 2;
+                    o = new BitmapFactory.Options();
+                    o.inSampleSize = s;
+                    o.inPreferredConfig = Bitmap.Config.ARGB_8888;
+                    decoded = BitmapFactory.decodeByteArray(raw, 0, raw.length, o);
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                try {
+                    mmr.release();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        if (decoded == null && fallbackKey != null && !fallbackKey.isEmpty()) {
+            File f = file(fallbackKey);
+            if (f.exists()) decoded = BitmapFactory.decodeFile(f.getPath());
+        }
+        return decoded;
+    }
+
+    /** Asynchronous high-res cover loader for Notification, Lock Screen, and Widgets. */
+    static void loadHeroBitmap(final Context ctx, final String uriString, final String fallbackKey, final BitmapCb cb) {
+        if (cb == null) return;
+        Bitmap hit = cachedHero(uriString);
+        if (hit != null) {
+            cb.onReady(hit);
+            return;
+        }
+        EX.execute(new Runnable() {
+            @Override
+            public void run() {
+                final Bitmap result = decodeHeroSync(ctx, uriString, fallbackKey);
+                if (result != null) {
+                    MAIN.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (uriString != null) {
+                                heroUri = uriString;
+                                heroBitmap = result;
+                            }
+                            cb.onReady(result);
+                        }
+                    });
+                }
+            }
+        });
+    }
+
+    /** Loads a sharper cover (up to ~768-1535px) only for the single active Now-Playing track, keeping RAM bounded. */
     static void loadHero(final Context ctx, final ImageView iv, final String uriString, final String fallbackKey) {
         final String tag = uriString != null ? uriString : (fallbackKey != null ? fallbackKey : "");
         iv.setTag(tag);
@@ -114,34 +187,7 @@ final class ArtCache {
             @Override
             public void run() {
                 if (!tag.equals(iv.getTag())) return;
-                Bitmap decoded = null;
-                MediaMetadataRetriever mmr = new MediaMetadataRetriever();
-                try {
-                    mmr.setDataSource(ctx.getApplicationContext(), Uri.parse(uriString));
-                    byte[] raw = mmr.getEmbeddedPicture();
-                    if (raw != null && raw.length > 0) {
-                        BitmapFactory.Options o = new BitmapFactory.Options();
-                        o.inJustDecodeBounds = true;
-                        BitmapFactory.decodeByteArray(raw, 0, raw.length, o);
-                        int s = 1;
-                        while (o.outWidth / (s * 2) >= 512 && o.outHeight / (s * 2) >= 512) s *= 2;
-                        o = new BitmapFactory.Options();
-                        o.inSampleSize = s;
-                        o.inPreferredConfig = Bitmap.Config.ARGB_8888;
-                        decoded = BitmapFactory.decodeByteArray(raw, 0, raw.length, o);
-                    }
-                } catch (Throwable ignored) {
-                } finally {
-                    try {
-                        mmr.release();
-                    } catch (Throwable ignored) {
-                    }
-                }
-                if (decoded == null && fallbackKey != null && !fallbackKey.isEmpty()) {
-                    File f = file(fallbackKey);
-                    if (f.exists()) decoded = BitmapFactory.decodeFile(f.getPath());
-                }
-                final Bitmap result = decoded;
+                final Bitmap result = decodeHeroSync(ctx, uriString, fallbackKey);
                 MAIN.post(new Runnable() {
                     @Override
                     public void run() {

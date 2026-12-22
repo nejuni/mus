@@ -20,7 +20,7 @@ final class Db extends SQLiteOpenHelper {
     }
 
     private Db(Context c) {
-        super(c, "lib.db", null, 4);
+        super(c, "lib.db", null, 5);
         setWriteAheadLoggingEnabled(true);
     }
 
@@ -35,12 +35,27 @@ final class Db extends SQLiteOpenHelper {
         d.execSQL("CREATE INDEX i_ar ON songs(pa)");
         d.execSQL("CREATE INDEX i_fav ON songs(fav)");
         createPlaylistTables(d);
+        createHistoryTables(d);
     }
 
     private static void createPlaylistTables(SQLiteDatabase d) {
         d.execSQL("CREATE TABLE IF NOT EXISTS playlists(_id INTEGER PRIMARY KEY, name TEXT NOT NULL, created_at INTEGER DEFAULT 0)");
         d.execSQL("CREATE TABLE IF NOT EXISTS playlist_songs(_id INTEGER PRIMARY KEY, pid INTEGER NOT NULL, doc TEXT NOT NULL, pos INTEGER NOT NULL)");
         d.execSQL("CREATE INDEX IF NOT EXISTS i_ps ON playlist_songs(pid, pos)");
+    }
+
+    private static void createHistoryTables(SQLiteDatabase d) {
+        d.execSQL("CREATE TABLE IF NOT EXISTS history("
+                + "_id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                + "doc TEXT, uri TEXT, title TEXT, artist TEXT, album TEXT, akey TEXT,"
+                + "dur INTEGER DEFAULT 0, played_at INTEGER DEFAULT 0)");
+        d.execSQL("CREATE INDEX IF NOT EXISTS i_hist_at ON history(played_at DESC)");
+        d.execSQL("CREATE TABLE IF NOT EXISTS play_stats("
+                + "skey TEXT PRIMARY KEY, doc TEXT, uri TEXT, title TEXT, artist TEXT, album TEXT, akey TEXT,"
+                + "dur INTEGER DEFAULT 0, play_count INTEGER DEFAULT 0, listen_ms INTEGER DEFAULT 0, last_played INTEGER DEFAULT 0)");
+        d.execSQL("CREATE INDEX IF NOT EXISTS i_ps_top ON play_stats(listen_ms DESC, play_count DESC)");
+        d.execSQL("CREATE TABLE IF NOT EXISTS daily_listen("
+                + "day TEXT PRIMARY KEY, listen_ms INTEGER DEFAULT 0, plays INTEGER DEFAULT 0)");
     }
 
     @Override
@@ -57,6 +72,9 @@ final class Db extends SQLiteOpenHelper {
         if (o < 4) {
             d.execSQL("ALTER TABLE songs ADD COLUMN fav INTEGER DEFAULT 0");
             d.execSQL("CREATE INDEX IF NOT EXISTS i_fav ON songs(fav)");
+        }
+        if (o < 5) {
+            createHistoryTables(d);
         }
     }
 
