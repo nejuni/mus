@@ -306,6 +306,27 @@ final class Player {
         changed();
     }
 
+    static boolean shuffleUpcoming() {
+        if (!active || index < 0 || index >= queue.size() - 2) return false;
+        Collections.shuffle(queue.subList(index + 1, queue.size()));
+        saveState();
+        changed();
+        return true;
+    }
+
+    static boolean clearHistory() {
+        if (!active || index <= 0 || queue.isEmpty()) return false;
+        ArrayList<Track> removed = new ArrayList<>(queue.subList(0, index));
+        queue.subList(0, index).clear();
+        index = 0;
+        for (Track t : removed) {
+            if (!queue.contains(t)) canonical.remove(t);
+        }
+        saveState();
+        changed();
+        return true;
+    }
+
     static void seekTo(int ms) {
         if (!active) return;
         restoredPosMs = Math.max(0, ms);

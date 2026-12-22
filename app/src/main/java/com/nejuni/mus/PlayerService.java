@@ -26,6 +26,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.view.KeyEvent;
 import android.widget.Toast;
 
 import java.io.File;
@@ -45,13 +46,27 @@ public final class PlayerService extends Service {
     private MediaPlayer mp;
     private boolean prepared, pausedByFocus, fg, noisyReg, stopping;
     private int errStreak, lastStartId, pendingSeekMs;
+    private static final long MEDIA_CLICK_WINDOW_MS = 380L;
     private float duckGain = 1f, fadeGain = 1f;
     private long lastSavedPosAt;
+    private int mediaClicks;
     private MediaSession session;
     private AudioManager am;
     private AudioFocusRequest focus;
     private NotificationManager nm;
     private final Handler h = new Handler(Looper.getMainLooper());
+
+    private final Runnable mediaClickRun = new Runnable() {
+        @Override
+        public void run() {
+            int n = mediaClicks;
+            mediaClicks = 0;
+            if (n <= 0) return;
+            if (n == 1) Player.toggle();
+            else if (n == 2) Player.next();
+            else Player.prev();
+        }
+    };
 
     private final Runnable sleepTick = new Runnable() {
         @Override
@@ -145,6 +160,18 @@ public final class PlayerService extends Service {
         session = new MediaSession(this, "mus");
         session.setCallback(new MediaSession.Callback() {
             @Override
+            public boolean onMediaButtonEvent(Intent mediaButtonIntent) {
+                KeyEvent ev = extractKeyEvent(mediaButtonIntent);
+                if (ev == null || !isHandledMediaKey(ev.getKeyCode())) {
+                    return super.onMediaButtonEvent(mediaButtonIntent);
+                }
+                if (ev.getAction() == KeyEvent.ACTION_DOWN && ev.getRepeatCount() == 0) {
+                    handleMediaKeyDown(ev.getKeyCode());
+                }
+                return true;
+            }
+
+            @Override
             public void onSkipToNext() {
                 Player.next();
             }
@@ -170,10 +197,20 @@ public final class PlayerService extends Service {
             }
 
             @Override
+            public void onFastForward() {
+                Player.seekTo(Player.position() + 10_000);
+            }
+
+            @Override
+            public void onRewind() {
+                Player.seekTo(Math.max(0, Player.position() - 10_000));
+            }
+
+            @Override
             public void onSeekTo(long pos) {
                 Player.seekTo((int) Math.max(0L, pos));
             }
-        });
+        }, h);
         syncSleepTimer();
     }
 
@@ -233,6 +270,8 @@ public final class PlayerService extends Service {
 
     void syncSleepTimer() {
         h.removeCallbacks(sleepTick);
+        h.removeCallbacks(mediaClickRun);
+        mediaClicks = 0;
         if (SleepTimer.isActive() && SleepTimer.remainingMs() >= 0) {
             h.post(sleepTick);
         }
@@ -390,6 +429,8 @@ public final class PlayerService extends Service {
             if (p) {
                 m.pause();
             } else {
+                registerNoisy();
+                if (session != null) session.setActive(true);
                 requestFocus();
                 applyPlayerVolume();
                 m.start();
@@ -411,6 +452,8 @@ public final class PlayerService extends Service {
         LastFmScrobbler.onStop();
         stopping = true;
         h.removeCallbacks(sleepTick);
+        h.removeCallbacks(mediaClickRun);
+        mediaClicks = 0;
         releasePlayer();
         unregisterNoisy();
         if (focus != null) am.abandonAudioFocusRequest(focus);
@@ -504,6 +547,80 @@ public final class PlayerService extends Service {
         }
     }
 
+    @SuppressWarnings("deprecation")
+    private static KeyEvent extractKeyEvent(Intent i) {
+        if (i == null || !Intent.ACTION_MEDIA_BUTTON.equals(i.getAction())) return null;
+        if (Build.VERSION.SDK_INT >= 33) {
+            return i.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent.class);
+        }
+        return i.getParcelableExtra(Intent.EXTRA_KEY_EVENT);
+    }
+
+    private static boolean isHandledMediaKey(int code) {
+        switch (code) {
+            case KeyEvent.KEYCODE_HEADSETHOOK:
+            case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
+            case KeyEvent.KEYCODE_MEDIA_PLAY:
+            case KeyEvent.KEYCODE_MEDIA_PAUSE:
+            case KeyEvent.KEYCODE_MEDIA_NEXT:
+            case KeyEvent.KEYCODE_MEDIA_PREVIOUS:
+            case KeyEvent.KEYCODE_MEDIA_STOP:
+            case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:
+            case KeyEvent.KEYCODE_MEDIA_REWIND:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private void handleMediaKeyDown(int code) {
+        switch (code) {
+            case KeyEvent.KEYCODE_HEADSETHOOK:
+            case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
+                mediaClicks++;
+                h.removeCallbacks(mediaClickRun);
+                if (mediaClicks >= 3) {
+                    mediaClickRun.run();
+                } else {
+                    h.postDelayed(mediaClickRun, MEDIA_CLICK_WINDOW_MS);
+                }
+                break;
+            case KeyEvent.KEYCODE_MEDIA_PLAY:
+                h.removeCallbacks(mediaClickRun);
+                mediaClicks = 0;
+                Player.resume();
+                break;
+            case KeyEvent.KEYCODE_MEDIA_PAUSE:
+                h.removeCallbacks(mediaClickRun);
+                mediaClicks = 0;
+                Player.pause();
+                break;
+            case KeyEvent.KEYCODE_MEDIA_NEXT:
+                h.removeCallbacks(mediaClickRun);
+                mediaClicks = 0;
+                Player.next();
+                break;
+            case KeyEvent.KEYCODE_MEDIA_PREVIOUS:
+                h.removeCallbacks(mediaClickRun);
+                mediaClicks = 0;
+                Player.prev();
+                break;
+            case KeyEvent.KEYCODE_MEDIA_STOP:
+                h.removeCallbacks(mediaClickRun);
+                mediaClicks = 0;
+                Player.stop();
+                break;
+            case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:
+                Player.seekTo(Player.position() + 10_000);
+                break;
+            case KeyEvent.KEYCODE_MEDIA_REWIND:
+                Player.seekTo(Math.max(0, Player.position() - 10_000));
+                break;
+            default:
+                break;
+        }
+    }
+
     // ------------------------------------------------------------------ session + notification
 
     private static Bitmap art(Player.Track t) {
@@ -531,6 +648,7 @@ public final class PlayerService extends Service {
                 .setActions(PlaybackState.ACTION_SKIP_TO_NEXT | PlaybackState.ACTION_SKIP_TO_PREVIOUS
                         | PlaybackState.ACTION_STOP | PlaybackState.ACTION_PLAY
                         | PlaybackState.ACTION_PAUSE | PlaybackState.ACTION_PLAY_PAUSE
+                        | PlaybackState.ACTION_FAST_FORWARD | PlaybackState.ACTION_REWIND
                         | PlaybackState.ACTION_SEEK_TO)
                 .setState(!playing && Player.paused ? PlaybackState.STATE_PAUSED
                         : playing ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_BUFFERING, pos, playing ? 1f : 0f)

@@ -14,7 +14,7 @@ import android.view.View;
 
 /** Minimal thin-line icon button matching the mus stroke aesthetic. */
 final class IconView extends View {
-    static final int ICON = 0xFFBDBDBD;
+    static int ICON = 0xFFBDBDBD;
     static final int FOLDER = 0, PREV = 1, NEXT = 2, STOP = 3, BACK = 4, CLOSE = 5, DRAG = 6,
             PLAY = 7, PAUSE = 8, SHUFFLE = 9, REPEAT = 10, REPEAT_ONE = 11,
             LYRICS = 12, SLEEP = 13, VOL_LOW = 14, VOL_HIGH = 15, QUEUE = 16, PLUS = 17, CHECK = 18,

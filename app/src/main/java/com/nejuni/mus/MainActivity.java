@@ -43,7 +43,9 @@ import android.view.VelocityTracker;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
+import android.view.Window;
 import android.view.WindowInsets;
+import android.view.WindowManager;
 import android.view.animation.AccelerateInterpolator;
 import android.view.animation.DecelerateInterpolator;
 import android.view.inputmethod.EditorInfo;
@@ -84,7 +86,7 @@ public class MainActivity extends Activity {
 
     // ---- app themes: switchable palette (applied in onCreate, before the UI is built) ----
     static int BG = 0xFF121212, FG = 0xFFEEEEEE, DIM = 0xFF9E9E9E, ACC = 0xFF4FC3F7, CARD = 0xFF1E1E1E;
-    static int TRACK = 0xFF37474F, LINE = 0xFF3A3A3A, SEL = 0xFF263238, ROWSEL = 0xFF1F2D35, LYTINT = 0xFFFFFFFF;
+    static int TRACK = 0xFF37474F, LINE = 0xFF3A3A3A, SEL = 0xFF263238, ROWSEL = 0xFF1F2D35, ARTBG = 0xFF242424, LYTINT = 0xFFFFFFFF;
     static final String[] TH_NAMES = {"Classic", "Warm Sepia", "Ink Blue", "Forest Moss", "Midnight Purple",
             "Rose Dusk", "Ocean Teal", "Slate", "AMOLED Black"};
     //                              bg          card        text        dim         accent      lyric text
@@ -100,6 +102,19 @@ public class MainActivity extends Activity {
             {0xFF000000, 0xFF111111, 0xFFE6E6E6, 0xFF8A8A8A, 0xFF4FC3F7, 0xFFF0F0F0},
     };
     static int themeIdx = 0;
+    static boolean amoledBg = false;
+    static int customAccent = 0; // 0 = theme default
+    static final int[] ACCENT_SWATCHES = {
+            0,
+            0xFF4FC3F7,
+            0xFF6EA8FE,
+            0xFF7BD389,
+            0xFFE0A96D,
+            0xFFB794F6,
+            0xFFF28BA8,
+            0xFFFF7043,
+            0xFFEEEEEE
+    };
 
     static int mixColor(int a, int b, float t) {
         int r = Math.round(((a >> 16) & 255) * (1 - t) + ((b >> 16) & 255) * t);
@@ -111,16 +126,18 @@ public class MainActivity extends Activity {
     static void applyTheme(int i) {
         themeIdx = Math.max(0, Math.min(TH.length - 1, i));
         int[] t = TH[themeIdx];
-        BG = t[0];
-        CARD = t[1];
+        BG = amoledBg ? 0xFF000000 : t[0];
+        CARD = amoledBg ? 0xFF101010 : t[1];
         FG = t[2];
         DIM = t[3];
-        ACC = t[4];
+        ACC = customAccent != 0 ? (0xFF000000 | customAccent) : t[4];
         LYTINT = t[5];
         TRACK = mixColor(BG, FG, 0.22f);
         LINE = mixColor(BG, FG, 0.16f);
         SEL = mixColor(CARD, ACC, 0.16f);
         ROWSEL = mixColor(BG, ACC, 0.14f);
+        ARTBG = mixColor(CARD, FG, 0.06f);
+        IconView.ICON = mixColor(FG, DIM, 0.35f);
     }
     static final String[] TABS = {"ALBUMS", "ARTISTS", "SONGS", "PLAYLISTS", "FOLDERS"};
     static final int[] TAB_ORDER = {2, 0, 1, 3, 4};
@@ -203,6 +220,7 @@ public class MainActivity extends Activity {
     // Now Playing / Queue / Lyrics + Settings UI
     boolean started, queueOpen, settingsOpen, progTicking, showTotalDuration;
     boolean lyricsBlurEnabled = true;
+    boolean keepLyricsAwake = true;
     View lyTopFade, lyBotFade;
     int playerPage = PAGE_NOW;
     int dragPos = -1;
@@ -289,10 +307,13 @@ public class MainActivity extends Activity {
         db = Db.get(this);
         am = getSystemService(AudioManager.class);
         prefs = getSharedPreferences("p", MODE_PRIVATE);
+        amoledBg = prefs.getBoolean("amoledBg", false);
+        customAccent = prefs.getInt("customAccent", 0);
         applyTheme(prefs.getInt("theme", 0));
         SleepTimer.fadeOutEnabled = prefs.getBoolean("sleepFade", true);
         showTotalDuration = prefs.getBoolean("showTotalDur", false);
         lyricsBlurEnabled = prefs.getBoolean("lyricsBlur", true);
+        keepLyricsAwake = prefs.getBoolean("keepLyricsAwake", true);
         for (int i = 0; i < 5; i++) sortIdx[i] = prefs.getInt("sort" + i, 0);
         String s = prefs.getString("tree", null);
         if (s != null) {
@@ -338,6 +359,7 @@ public class MainActivity extends Activity {
         registerVolumeReceiver();
         updatePlayerUi();
         updateVolumeSlider();
+        updateKeepScreenOn();
     }
 
     @Override
@@ -348,6 +370,7 @@ public class MainActivity extends Activity {
             if (imm != null) imm.hideSoftInputFromWindow(search.getWindowToken(), 0);
         }
         started = false;
+        updateKeepScreenOn();
         Player.listener = null;
         unregisterVolumeReceiver();
         super.onStop();
@@ -408,6 +431,10 @@ public class MainActivity extends Activity {
     }
 
     void selectTab(final int idx) {
+        selectTab(idx, false);
+    }
+
+    void selectTab(final int idx, boolean syncReload) {
         if (mode == idx) {
             if (inPl() || fArtist != null || fAlbum != null || fFolder != null) {
                 clearFilters();
@@ -439,7 +466,8 @@ public class MainActivity extends Activity {
         pendPos = 0;
         pendOff = 0;
         refreshUi();
-        reload();
+        if (syncReload) reloadSync();
+        else reload();
     }
 
     // Swipe order = dock order: Queue <-> Player <-> Folders <-> Songs <-> Albums <-> Artists <-> Playlists.
@@ -582,7 +610,14 @@ public class MainActivity extends Activity {
     }
 
     void slRemoveOverlay(ImageView ov) {
-        if (ov != null && ov.getParent() instanceof ViewGroup) ((ViewGroup) ov.getParent()).removeView(ov);
+        if (ov == null) return;
+        android.graphics.drawable.Drawable d = ov.getDrawable();
+        ov.setImageDrawable(null);
+        if (d instanceof android.graphics.drawable.BitmapDrawable) {
+            Bitmap b = ((android.graphics.drawable.BitmapDrawable) d).getBitmap();
+            if (b != null && !b.isRecycled()) b.recycle();
+        }
+        if (ov.getParent() instanceof ViewGroup) ((ViewGroup) ov.getParent()).removeView(ov);
     }
 
     // position of the current screen in DOCK_ORDER
@@ -600,7 +635,7 @@ public class MainActivity extends Activity {
 
     // switch library tab for a swipe without the "tap active tab -> scroll to top / clear filters" side effect
     void gotoLibTab(int idx) {
-        if (mode != idx) selectTab(idx);
+        if (mode != idx) selectTab(idx, true);
     }
 
     // Decide what the swipe does and prepare both pages. Returns false if there is nothing to slide to.
@@ -643,7 +678,7 @@ public class MainActivity extends Activity {
             slNavStack = new ArrayList<>(navStack);
             for (int i = 0; i < slideBody.getChildCount(); i++) slLive.add(slideBody.getChildAt(i));
             slOverlay = slMakeOverlay(slideBody, slideBody);
-            selectTab(slTarget);
+            selectTab(slTarget, true);
         }
         slApply(0);
         return true;
@@ -704,7 +739,7 @@ public class MainActivity extends Activity {
     }
 
     void slRestoreNav() {
-        if (slNav != null) restore(slNav);
+        if (slNav != null) restore(slNav, true);
         if (slNavStack != null) {
             navStack.clear();
             navStack.addAll(slNavStack);
@@ -832,6 +867,10 @@ public class MainActivity extends Activity {
     }
 
     void restore(Nav n) {
+        restore(n, false);
+    }
+
+    void restore(Nav n, boolean syncReload) {
         mode = n.mode;
         fArtist = n.artist;
         fAlbum = n.album;
@@ -844,7 +883,8 @@ public class MainActivity extends Activity {
         pendOff = n.off;
         exitSelection();
         refreshUi();
-        reload();
+        if (syncReload) reloadSync();
+        else reload();
     }
 
     void updateBack() {
@@ -1233,6 +1273,31 @@ public class MainActivity extends Activity {
             }
         }
         return sql;
+    }
+
+    void reloadSync() {
+        final int s = ++seq;
+        final int m = mode;
+        final int sort = sortIdx[m];
+        try {
+            ArrayList<String> a = new ArrayList<>();
+            String sql = listSql(m, sort, a, fArtist, fAlbum, fFolder, query, fPlaylistId);
+            final Cursor c = db.rawQuery(sql, a.toArray(new String[0]));
+            c.getCount();
+            if (s != seq || isDestroyed()) {
+                c.close();
+                return;
+            }
+            int viewMode = m == 4 ? 5 : ((m == 3 && (fPlaylistId > 0 || fPlaylistId == FAV_PID)) ? 4 : m);
+            adapter.swap(c, viewMode);
+            list.setCb(viewMode == 4 && fPlaylistId > 0 && query.trim().isEmpty() && !selecting ? playlistDragCb : null);
+            updateInfo();
+            if (pendPos >= 0) {
+                list.setSelectionFromTop(pendPos, pendOff);
+                pendPos = -1;
+            }
+        } catch (Exception ignored) {
+        }
     }
 
     void reload() {
@@ -1882,6 +1947,21 @@ public class MainActivity extends Activity {
             return;
         }
 
+        if (m == 5) { // folder row
+            String[] items = new String[]{"Play folder", "Play next", "Add to queue", "Add to playlist"};
+            new AlertDialog.Builder(this).setTitle(name).setItems(items, new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface d, int which) {
+                    if (which == 3) {
+                        resolveDocsFor("folder=?", new String[]{key}, GROUP_ORDER, MainActivity.this::showPlaylistPicker);
+                    } else {
+                        playSql("folder=?", new String[]{key}, GROUP_ORDER, which, 0);
+                    }
+                }
+            }).show();
+            return;
+        }
+
         String[] items = new String[]{m == 0 ? "Play album" : "Play all songs", "Play next", "Add to queue", "Add to playlist", "Select items"};
         new AlertDialog.Builder(this).setTitle(name).setItems(items, new DialogInterface.OnClickListener() {
             @Override
@@ -2252,6 +2332,15 @@ public class MainActivity extends Activity {
                 syncPlayerPageUi();
             }
         }
+        updateKeepScreenOn();
+    }
+
+    void updateKeepScreenOn() {
+        Window w = getWindow();
+        if (w == null) return;
+        boolean keep = started && queueOpen && playerPage == PAGE_LYRICS && !Player.paused && keepLyricsAwake;
+        if (keep) w.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        else w.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
 
     final Runnable progRun = new Runnable() {
@@ -2370,6 +2459,7 @@ public class MainActivity extends Activity {
         if (playerPage == PAGE_LYRICS && lyricsView != null) {
             lyricsView.updatePlayback(Player.position(), !Player.paused);
         }
+        updateKeepScreenOn();
     }
 
     // Close the soft keyboard + drop focus from the library search box (so it doesn't cover the player)
@@ -2575,6 +2665,7 @@ public class MainActivity extends Activity {
             qList.setSelection(Math.max(0, qAdapter.viewPos(Player.index)));
         }
         updateDockColors();
+        updateKeepScreenOn();
         updateBack();
     }
 
@@ -2587,6 +2678,7 @@ public class MainActivity extends Activity {
         lyPrevPage = -1;
         queueView.setVisibility(View.GONE);
         updateDockColors();
+        updateKeepScreenOn();
         updateBack();
     }
 
@@ -2745,7 +2837,7 @@ public class MainActivity extends Activity {
 
         pArt = new ImageView(this);
         pArt.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        pArt.setBackgroundColor(0xFF232323);
+        pArt.setBackgroundColor(ARTBG);
         final float artRadius = dp(16);
         pArt.setOutlineProvider(new ViewOutlineProvider() {
             @Override
@@ -2860,12 +2952,12 @@ public class MainActivity extends Activity {
         qSubHead.addView(qCount, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         TextView openLyrFromQ = tv(12, ACC, false);
         openLyrFromQ.setText("Lyrics");
-        openLyrFromQ.setPadding(dp(8), dp(6), dp(8), dp(6));
+        openLyrFromQ.setPadding(dp(6), dp(6), dp(6), dp(6));
         openLyrFromQ.setOnClickListener(v -> setPlayerPage(PAGE_LYRICS));
         qSubHead.addView(openLyrFromQ);
         TextView savePlBtn = tv(12, ACC, false);
         savePlBtn.setText("Save playlist");
-        savePlBtn.setPadding(dp(8), dp(6), dp(8), dp(6));
+        savePlBtn.setPadding(dp(6), dp(6), dp(6), dp(6));
         savePlBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -2877,10 +2969,33 @@ public class MainActivity extends Activity {
             }
         });
         qSubHead.addView(savePlBtn);
+        TextView shufQBtn = tv(12, ACC, false);
+        shufQBtn.setText("Shuffle");
+        shufQBtn.setPadding(dp(6), dp(6), dp(6), dp(6));
+        shufQBtn.setOnClickListener(v -> {
+            if (Player.shuffleUpcoming()) {
+                Toast.makeText(MainActivity.this, "Shuffled upcoming songs", Toast.LENGTH_SHORT).show();
+            } else {
+                Toast.makeText(MainActivity.this, "Need at least 2 upcoming songs", Toast.LENGTH_SHORT).show();
+            }
+        });
+        qSubHead.addView(shufQBtn);
         TextView clearQBtn = tv(12, DIM, false);
-        clearQBtn.setText("Clear next");
-        clearQBtn.setPadding(dp(8), dp(6), dp(8), dp(6));
-        clearQBtn.setOnClickListener(v -> Player.clearUpcoming());
+        clearQBtn.setText("Clear");
+        clearQBtn.setPadding(dp(6), dp(6), dp(6), dp(6));
+        clearQBtn.setOnClickListener(v -> {
+            String[] opts = {"Clear upcoming", "Clear played history"};
+            new AlertDialog.Builder(MainActivity.this)
+                    .setTitle("Clear queue")
+                    .setItems(opts, (d, which) -> {
+                        if (which == 0) {
+                            Player.clearUpcoming();
+                        } else if (!Player.clearHistory()) {
+                            Toast.makeText(MainActivity.this, "No played history to clear", Toast.LENGTH_SHORT).show();
+                        }
+                    })
+                    .show();
+        });
         qSubHead.addView(clearQBtn);
         qPane.addView(qSubHead);
 
@@ -3039,7 +3154,7 @@ public class MainActivity extends Activity {
         strip.setPadding(dp(34), dp(4), dp(10), dp(6));   // 34dp = lyrics text inset (24dp pad + 10dp glow room), so the art lines up with the lyrics
         pStripArt = new ImageView(this);
         pStripArt.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        pStripArt.setBackgroundColor(0xFF2A2A2A);
+        pStripArt.setBackgroundColor(ARTBG);
         final float stripRad = dp(8);
         pStripArt.setOutlineProvider(new ViewOutlineProvider() {
             @Override
@@ -3188,7 +3303,7 @@ public class MainActivity extends Activity {
         volRow.addView(new IconView(this, "Volume down", IconView.VOL_LOW).setScale(0.8f).decorative(),
                 new LinearLayout.LayoutParams(dp(26), dp(28)));
 
-        pVolume = new SeekCapsule(this, 0xFFE0E0E0, TRACK);
+        pVolume = new SeekCapsule(this, FG, TRACK);
         pVolume.setListener(new SeekCapsule.Listener() {
             @Override
             public void onChanged(float fraction, boolean fromUser) {
@@ -3447,7 +3562,7 @@ public class MainActivity extends Activity {
         if (withArt) {
             ImageView img = new ImageView(this);
             img.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            img.setBackgroundColor(0xFF2A2A2A);
+            img.setBackgroundColor(ARTBG);
             row.addView(img, new LinearLayout.LayoutParams(dp(44), dp(44)));
             ArtCache.load(img, akey);
         }
@@ -3764,7 +3879,7 @@ public class MainActivity extends Activity {
             row.setPadding(dp(12), dp(8), dp(12), dp(8));
             ImageView img = new ImageView(this);
             img.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            img.setBackgroundColor(0xFF2A2A2A);
+            img.setBackgroundColor(ARTBG);
             row.addView(img, new LinearLayout.LayoutParams(dp(44), dp(44)));
             ArtCache.load(img, t.akey);
             LinearLayout col = new LinearLayout(this);
@@ -4193,7 +4308,7 @@ public class MainActivity extends Activity {
                 }
                 if (vm == 0) showPlayMenu(0, c.getString(0), c.getString(1), -1);
                 else if (vm == 1) showPlayMenu(1, c.getString(0), c.getString(0), -1);
-                else if (vm == 5) return true;
+                else if (vm == 5) showPlayMenu(5, c.getString(0), c.getString(0), -1);
                 else if (vm == 3) showPlayMenu(3, Long.toString(c.getLong(0)), c.getString(1), -1);
                 else if (vm == 4) showPlayMenu(4, Long.toString(c.getLong(0)), c.getString(1), c.getLong(9));
                 else showPlayMenu(2, Long.toString(c.getLong(0)), c.getString(1), -1);
@@ -4720,6 +4835,115 @@ public class MainActivity extends Activity {
         return card;
     }
 
+    LinearLayout accentRow() {
+        LinearLayout card = settingsCard();
+        card.setTag(new String[]{"Accent color", "Highlight color hex custom theme default"});
+        LinearLayout hdr = new LinearLayout(this);
+        hdr.setOrientation(LinearLayout.HORIZONTAL);
+        hdr.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout hdrCol = new LinearLayout(this);
+        hdrCol.setOrientation(LinearLayout.VERTICAL);
+        TextView t = tv(15, FG, false);
+        t.setText("Accent color");
+        hdrCol.addView(t);
+        String curLabel = customAccent == 0 ? "Theme default" : String.format(Locale.ROOT, "#%06X", customAccent & 0x00FFFFFF);
+        TextView s = tv(12, DIM, false);
+        s.setText("Highlight color (" + curLabel + ")");
+        s.setPadding(0, dp(2), 0, 0);
+        hdrCol.addView(s);
+        hdr.addView(hdrCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+
+        boolean isHexCustom = customAccent != 0;
+        for (int sw : ACCENT_SWATCHES) {
+            if (sw == customAccent) {
+                isHexCustom = false;
+                break;
+            }
+        }
+        TextView hexBtn = tv(11, isHexCustom ? ACC : FG, true);
+        hexBtn.setText(isHexCustom ? String.format(Locale.ROOT, "#%06X", customAccent & 0x00FFFFFF) : "Hex...");
+        hexBtn.setGravity(Gravity.CENTER);
+        hexBtn.setPadding(dp(10), dp(6), dp(10), dp(6));
+        GradientDrawable hg = new GradientDrawable();
+        hg.setColor(mixColor(CARD, FG, 0.08f));
+        hg.setCornerRadius(dp(12));
+        if (isHexCustom) hg.setStroke(dp(1), ACC);
+        hexBtn.setBackground(hg);
+        hexBtn.setOnClickListener(v -> showCustomAccentDialog());
+        hdr.addView(hexBtn);
+        card.addView(hdr);
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(10), 0, 0);
+        for (int i = 0; i < ACCENT_SWATCHES.length; i++) {
+            final int swVal = ACCENT_SWATCHES[i];
+            int showCol = swVal == 0 ? TH[themeIdx][4] : swVal;
+            boolean sel = customAccent == swVal;
+            FrameLayout cell = new FrameLayout(this);
+            TextView dot = tv(10, swVal == 0xFFEEEEEE ? 0xFF111111 : 0xFFFFFFFF, true);
+            dot.setGravity(Gravity.CENTER);
+            if (swVal == 0) dot.setText("A");
+            GradientDrawable g = new GradientDrawable();
+            g.setShape(GradientDrawable.OVAL);
+            g.setColor(showCol);
+            g.setStroke(dp(sel ? 3 : 1), sel ? FG : mixColor(CARD, FG, 0.25f));
+            dot.setBackground(g);
+            cell.setOnClickListener(v -> {
+                if (customAccent == swVal) return;
+                customAccent = swVal;
+                prefs.edit().putInt("customAccent", swVal).putBoolean("reopenSettings", true).apply();
+                recreate();
+            });
+            FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(dp(26), dp(26), Gravity.CENTER);
+            cell.addView(dot, dlp);
+            row.addView(cell, new LinearLayout.LayoutParams(0, dp(32), 1));
+        }
+        card.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return card;
+    }
+
+    void showCustomAccentDialog() {
+        final EditText ed = new EditText(this);
+        ed.setSingleLine(true);
+        ed.setHint("#4FC3F7");
+        ed.setText(String.format(Locale.ROOT, "#%06X", ACC & 0x00FFFFFF));
+        ed.setSelection(ed.getText().length());
+        int pad = dp(18);
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setPadding(pad, dp(8), pad, 0);
+        wrap.addView(ed, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        new AlertDialog.Builder(this)
+                .setTitle("Custom accent hex")
+                .setMessage("Enter a 6-digit hex color like #FF6B6B")
+                .setView(wrap)
+                .setPositiveButton("Apply", (d, w) -> {
+                    String raw = ed.getText().toString().trim();
+                    if (!raw.startsWith("#")) raw = "#" + raw;
+                    if (raw.length() != 7) {
+                        Toast.makeText(MainActivity.this, "Use 6 hex digits (#RRGGBB)", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    try {
+                        int parsed = android.graphics.Color.parseColor(raw) | 0xFF000000;
+                        customAccent = parsed;
+                        prefs.edit().putInt("customAccent", parsed).putBoolean("reopenSettings", true).apply();
+                        recreate();
+                    } catch (Exception e) {
+                        Toast.makeText(MainActivity.this, "Invalid hex color", Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNeutralButton("Reset", (d, w) -> {
+                    if (customAccent == 0) return;
+                    customAccent = 0;
+                    prefs.edit().putInt("customAccent", 0).putBoolean("reopenSettings", true).apply();
+                    recreate();
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
     void closeSettings() {
         setSettingsSearch(false);
         settingsOpen = false;
@@ -4734,6 +4958,15 @@ public class MainActivity extends Activity {
         // ---- Appearance ----
         settingsContent.addView(settingsHeader("APPEARANCE"));
         settingsContent.addView(themeRow());
+        settingsContent.addView(settingsSwitchRow("Pure AMOLED background",
+                "Use true #000000 black background with any theme",
+                amoledBg, checked -> {
+                    if (checked == amoledBg) return;
+                    amoledBg = checked;
+                    prefs.edit().putBoolean("amoledBg", checked).putBoolean("reopenSettings", true).apply();
+                    recreate();
+                }));
+        settingsContent.addView(accentRow());
 
         // ---- Library section ----
         settingsContent.addView(settingsHeader("LIBRARY"));
@@ -4753,6 +4986,13 @@ public class MainActivity extends Activity {
                     lyricsBlurEnabled = checked;
                     prefs.edit().putBoolean("lyricsBlur", checked).apply();
                     if (lyricsView != null) lyricsView.setBlurEnabled(checked);
+                }));
+        settingsContent.addView(settingsSwitchRow("Keep screen awake on lyrics",
+                "Prevent screen sleep while lyrics are playing",
+                keepLyricsAwake, checked -> {
+                    keepLyricsAwake = checked;
+                    prefs.edit().putBoolean("keepLyricsAwake", checked).apply();
+                    updateKeepScreenOn();
                 }));
 
         // ---- Last.fm Scrobbling section ----
@@ -5388,7 +5628,7 @@ public class MainActivity extends Activity {
             hd.t1.setTextColor(now ? ACC : FG);
             hd.t2.setText(t.artist + (t.album.isEmpty() ? "" : " \u00B7 " + t.album));
             hd.rm.setTag(p);
-            v.setBackgroundColor(vp == dragPos ? 0xFF2A2A2A : (p == qHighlight ? ((ACC & 0x00FFFFFF) | 0x40000000) : 0));
+            v.setBackgroundColor(vp == dragPos ? SEL : (p == qHighlight ? ((ACC & 0x00FFFFFF) | 0x40000000) : 0));
             ArtCache.load(hd.img, t.akey);
             return v;
         }

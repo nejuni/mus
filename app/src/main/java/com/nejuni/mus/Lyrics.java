@@ -35,6 +35,7 @@ final class Lyrics {
 
     private static final Pattern LINE_STAMP = Pattern.compile("\\[(\\d{1,3}):(\\d{2})(?:[.:](\\d{2,3}))?]");
     private static final Pattern WORD_STAMP = Pattern.compile("<(\\d{1,3}):(\\d{2})(?:[.:](\\d{2,3}))?>");
+    private static final Pattern BACKGROUND_TAG = Pattern.compile("^\\s*\\[bg:(.*)]\\s*$", Pattern.CASE_INSENSITIVE);
     private static final Pattern METADATA_LINE = Pattern.compile(
             "^\\[(ar|al|ti|length|re|ve|by|offset|kana|la)\\s*:[^]]*]$", Pattern.CASE_INSENSITIVE);
     private static final Pattern OFFSET_LINE = Pattern.compile(
@@ -526,12 +527,24 @@ final class Lyrics {
         long offsetMs = 0L;
         String[] rows = raw.replace("\r\n", "\n").replace('\r', '\n').split("\n");
         ArrayList<ParsedRow> parsedRows = new ArrayList<>();
+        ArrayList<ParsedRow> lastLeadGroup = new ArrayList<>();
         boolean anyWords = false;
 
         for (String row : rows) {
             String trimmed = row.trim();
             if (!trimmed.isEmpty() && trimmed.charAt(0) == '\uFEFF') trimmed = trimmed.substring(1).trim();
             if (trimmed.isEmpty()) continue;
+
+            Matcher bgm = BACKGROUND_TAG.matcher(trimmed);
+            if (bgm.matches()) {
+                if (!lastLeadGroup.isEmpty()) {
+                    String bgBody = bgm.group(1);
+                    for (ParsedRow leadRow : lastLeadGroup) {
+                        leadRow.backgrounds.add(bgBody);
+                    }
+                }
+                continue;
+            }
 
             Matcher om = OFFSET_LINE.matcher(trimmed);
             if (om.matches()) {
@@ -568,15 +581,17 @@ final class Lyrics {
             }
 
             // Inline stamps: word-by-word "[t]My [t]baby [t]lives[t]" -> Enhanced "<t>" word stamps,
-            // line-level with end stamp "[t]My baby lives[t]" -> just strip the trailing end stamp.
+            // line-level with end stamp "[t]My baby lives[t]" -> keep trailing end stamp as line endMs.
+            long explicitEndMs = 0L;
             if (stamps.size() == 1 && !WORD_STAMP.matcher(cleanedBody).find()) {
                 int inlineCount = 0;
                 Matcher inl = LINE_STAMP.matcher(cleanedBody);
                 while (inl.find()) inlineCount++;
                 if (inlineCount > 0) {
                     String trimBody = cleanedBody.trim();
-                    Matcher tail = Pattern.compile("\\[\\d{1,3}:\\d{2}(?:[.:]\\d{2,3})?]$").matcher(trimBody);
+                    Matcher tail = Pattern.compile("\\[(\\d{1,3}):(\\d{2})(?:[.:](\\d{2,3}))?\\]$").matcher(trimBody);
                     if (inlineCount == 1 && tail.find()) {
+                        explicitEndMs = Math.max(0L, parseStamp(tail.group(1), tail.group(2), tail.group(3)) + offsetMs);
                         cleanedBody = trimBody.substring(0, tail.start()).trim();
                     } else {
                         String firstStamp = trimmed.substring(1, lastEnd - 1);
@@ -586,8 +601,13 @@ final class Lyrics {
                 }
             }
 
+            lastLeadGroup.clear();
             for (long st : stamps) {
-                parsedRows.add(new ParsedRow(Math.max(0L, st + offsetMs), cleanedBody, right));
+                long adjStart = Math.max(0L, st + offsetMs);
+                long adjEnd = (stamps.size() == 1 && explicitEndMs > adjStart) ? explicitEndMs : 0L;
+                ParsedRow pr = new ParsedRow(adjStart, adjEnd, cleanedBody, right, lastLeadGroup);
+                parsedRows.add(pr);
+                lastLeadGroup.add(pr);
             }
         }
 
@@ -603,6 +623,9 @@ final class Lyrics {
             for (int i = 0; i < parsedRows.size(); i++) {
                 ParsedRow r = parsedRows.get(i);
                 long nextTime = (i + 1 < parsedRows.size()) ? parsedRows.get(i + 1).timeMs : (r.timeMs + 5_000L);
+                Line bg = buildBackgroundLine(r, offsetMs, nextTime);
+                if (bg != null && !bg.words.isEmpty()) anyWords = true;
+
                 List<Word> words = parseWordRuns(r.body, offsetMs, nextTime);
                 if (!words.isEmpty()) {
                     anyWords = true;
@@ -613,10 +636,11 @@ final class Lyrics {
                     }
                     long startT = Math.min(r.timeMs, words.get(0).startMs);
                     long endT = words.get(words.size() - 1).endMs;
-                    timed.add(splitTrailingBracket(new Line(startT, endT, joined.toString(), words, r.rightAligned)));
+                    timed.add(splitTrailingBracket(new Line(startT, endT, joined.toString(), words, r.rightAligned, bg)));
                 } else {
                     String plainLine = decodeEntities(WORD_STAMP.matcher(r.body).replaceAll("").trim());
-                    timed.add(splitTrailingBracket(new Line(r.timeMs, 0L, plainLine, Collections.<Word>emptyList(), r.rightAligned)));
+                    long endT = r.endMs > r.timeMs ? r.endMs : 0L;
+                    timed.add(splitTrailingBracket(new Line(r.timeMs, endT, plainLine, Collections.<Word>emptyList(), r.rightAligned, bg)));
                 }
             }
 
@@ -627,12 +651,12 @@ final class Lyrics {
                 if (!cur.isGap) {
                     hasNonGap = true;
                     filtered.add(cur);
-                    // Insert instrumental break gap when word-synced line finishes early
-                    if (!cur.words.isEmpty() && i + 1 < timed.size()) {
+                    // Insert instrumental break gap when word-synced or end-stamped line finishes early
+                    if ((!cur.words.isEmpty() || cur.endMs > cur.timeMs) && i + 1 < timed.size()) {
                         Line next = timed.get(i + 1);
                         if (!next.isGap) {
-                            long effEnd = cur.effectiveEndMs();
-                            if (next.timeMs - effEnd >= MIN_GAP_MS) {
+                            long effEnd = cur.words.isEmpty() ? cur.endMs : cur.effectiveEndMs();
+                            if (effEnd > cur.timeMs && next.timeMs - effEnd >= MIN_GAP_MS) {
                                 filtered.add(new Line(effEnd, next.timeMs, "", Collections.<Word>emptyList(), false));
                             }
                         }
@@ -676,14 +700,66 @@ final class Lyrics {
 
     private static final class ParsedRow {
         final long timeMs;
+        final long endMs;
         final String body;
         final boolean rightAligned;
+        final List<ParsedRow> group;
+        final ArrayList<String> backgrounds = new ArrayList<>();
 
-        ParsedRow(long timeMs, String body, boolean rightAligned) {
+        ParsedRow(long timeMs, long endMs, String body, boolean rightAligned, List<ParsedRow> group) {
             this.timeMs = timeMs;
+            this.endMs = endMs;
             this.body = body;
             this.rightAligned = rightAligned;
+            this.group = new ArrayList<>(group);
+            this.group.add(this);
         }
+    }
+
+    private static Line buildBackgroundLine(ParsedRow row, long offsetMs, long nextTime) {
+        if (row.backgrounds.isEmpty()) return null;
+        Line merged = null;
+        for (int i = 0; i < row.backgrounds.size(); i++) {
+            String body = row.backgrounds.get(i);
+            String text = decodeEntities(WORD_STAMP.matcher(body).replaceAll("").trim());
+            if (text.isEmpty()) continue;
+            List<Word> words = parseWordRuns(body, offsetMs, nextTime);
+            long bgStart = words.isEmpty() ? row.timeMs : words.get(0).startMs;
+            long bgEnd = words.isEmpty()
+                    ? (row.endMs > row.timeMs ? row.endMs : nextTime)
+                    : words.get(words.size() - 1).endMs;
+            // If this came from a multi-stamp chorus line and the [bg:...] is word-timed, attach it only to the matching chorus.
+            if (!words.isEmpty() && row.group.size() > 1) {
+                ParsedRow owner = row.group.get(0);
+                for (int g = 0; g < row.group.size(); g++) {
+                    ParsedRow cand = row.group.get(g);
+                    if (cand.timeMs <= bgStart) owner = cand;
+                }
+                if (owner != row) continue;
+            }
+            Line part = new Line(bgStart, bgEnd, text, words, row.rightAligned);
+            if (merged == null) {
+                merged = part;
+            } else {
+                List<Word> combinedWords = (!merged.words.isEmpty() && !part.words.isEmpty())
+                        ? mergeWords(merged.words, part.words)
+                        : Collections.<Word>emptyList();
+                merged = new Line(
+                        Math.min(merged.timeMs, part.timeMs),
+                        Math.max(merged.endMs, part.endMs),
+                        merged.text + " " + part.text,
+                        combinedWords,
+                        merged.rightAligned);
+            }
+        }
+        return merged;
+    }
+
+    private static List<Word> mergeWords(List<Word> a, List<Word> b) {
+        ArrayList<Word> out = new ArrayList<>(a.size() + b.size());
+        out.addAll(a);
+        out.addAll(b);
+        return out;
     }
 
     private static List<Word> parseWordRuns(String text, long offsetMs, long lineEndFallback) {
@@ -696,17 +772,21 @@ final class Lyrics {
             matchStarts.add(m.start());
             txtStarts.add(m.end());
         }
-        if (starts.size() < 2) return Collections.emptyList();
+        if (starts.isEmpty()) return Collections.emptyList();
 
         long lineEnd = Math.max(starts.get(starts.size() - 1) + 500L, lineEndFallback);
         boolean anyWhitespace = false;
         ArrayList<Long> rStarts = new ArrayList<>(starts.size());
         ArrayList<Long> rEnds = new ArrayList<>(starts.size());
         ArrayList<String> rTexts = new ArrayList<>(starts.size());
+        int lastIdx = starts.size() - 1;
         for (int i = 0; i < starts.size(); i++) {
             int s = txtStarts.get(i);
             int e = (i + 1 < starts.size()) ? matchStarts.get(i + 1) : text.length();
             String seg = decodeEntities(text.substring(s, e));
+            // Drop empty closing stamps (e.g. <t1><t2> pairs) so a syllable boundary doesn't split a word;
+            // keep only the final closing stamp so the last word flushes properly.
+            if (seg.isEmpty() && i != lastIdx) continue;
             long wStart = starts.get(i);
             long wEnd = (i + 1 < starts.size()) ? starts.get(i + 1) : lineEnd;
             if (!seg.isEmpty()) {
@@ -885,12 +965,17 @@ final class Lyrics {
     }
 
     private static boolean isJoinedScript(char ch) {
-        return ch >= '\u0590' && ch <= '\u08FF';
+        return (ch >= '\u0590' && ch <= '\u1BFF')
+                || (ch >= '\u1CD0' && ch <= '\u1CFF')
+                || (ch >= '\uA8E0' && ch <= '\uA8FF')
+                || (ch >= '\u200C' && ch <= '\u200D');
     }
 
     private static boolean isUnspacedScript(char ch) {
         return (ch >= '\u3400' && ch <= '\u9FFF')
                 || (ch >= '\u3040' && ch <= '\u30FF')
+                || (ch >= '\u3000' && ch <= '\u303F')
+                || (ch >= '\uFF00' && ch <= '\uFFEF')
                 || (ch >= '\u0E00' && ch <= '\u0E7F');
     }
 
